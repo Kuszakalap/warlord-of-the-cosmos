@@ -18,16 +18,22 @@ export const K = (x: number, y: number): string => x + ',' + y;
 export const dx = (d: number): number => DX[d & 3]!;
 export const dy = (d: number): number => DY[d & 3]!;
 
+/**
+ * Builder rules. v2 (D98, fewer but bigger rooms): 14 blocks instead of 24, so the depth rules shrink with
+ * them (proposal): command room ≥3 doors from every entry (AI prefers 4), ≥3 rooms between the entries,
+ * gates ≥22 cells apart, plot 76 × 56.
+ */
 export const RULES = {
   DOOR: 2,
-  CORE_MIN: 4,
-  ENTRY_GAP: 6,
-  GATE_SPACING: 16,
+  CORE_MIN: 3,
+  ENTRY_GAP: 3,
+  GATE_SPACING: 22,
   POWER_REACH: Infinity,
-  CORE_PREF: 5,
-  SET_SIZE: 24,
+  CORE_PREF: 4,
+  SET_SIZE: 14,
+  CORRIDORS: 2,
   REROLLS: 2,
-  PLOT: { w: 60, h: 44 },
+  PLOT: { w: 76, h: 56 },
 };
 
 /* ---------- shapes (D22) ---------- */
@@ -74,31 +80,35 @@ export const SHAPE_NAME: Record<ShapeKind, string> = {
   crossing: 'crossing',
 };
 
+/**
+ * Block sizes. v2 (user 2026-12-05, D98): fewer but bigger rooms; roughly 1.4× the v1 sizes,
+ * corridors 3 cells wide.
+ */
 export function params(r: Rng, kind: ShapeKind, sz?: Size): ShapeParams {
   const L = sz === 'L';
   switch (kind) {
     case 'rect': {
-      const R = { S: [3, 4, 3, 4], M: [5, 6, 4, 5], L: [8, 9, 6, 7] }[sz ?? 'M'];
+      const R = { S: [5, 6, 4, 5], M: [7, 9, 6, 7], L: [11, 13, 8, 10] }[sz ?? 'M'];
       return { w: ri(r, R[0]!, R[1]!), h: ri(r, R[2]!, R[3]!) };
     }
     case 'bar':
-      return L ? { w: ri(r, 11, 12), h: 4 } : { w: ri(r, 8, 9), h: 3 };
+      return L ? { w: ri(r, 14, 16), h: 5 } : { w: ri(r, 11, 12), h: 4 };
     case 'L':
-      return L ? { w: ri(r, 8, 9), h: ri(r, 7, 8), t: 4 } : { w: ri(r, 5, 6), h: ri(r, 5, 6), t: 3 };
+      return L ? { w: ri(r, 11, 12), h: ri(r, 10, 11), t: 5 } : { w: 8, h: ri(r, 7, 8), t: 4 };
     case 'T':
-      return L ? { w: 9, h: ri(r, 7, 8), t: ri(r, 3, 4) } : { w: 7, h: 5, t: 3 };
+      return L ? { w: 12, h: 10, t: 5 } : { w: 10, h: 7, t: 4 };
     case 'U':
-      return L ? { w: ri(r, 8, 9), h: ri(r, 6, 7), t: 3 } : { w: 6, h: 5, t: 2 };
+      return L ? { w: ri(r, 11, 12), h: 9, t: 4 } : { w: 9, h: 7, t: 3 };
     case 'cross':
-      return L ? { w: 9, h: 9, t: ri(r, 3, 4) } : { w: 7, h: 7, t: 3 };
+      return L ? { w: 12, h: 12, t: 5 } : { w: 10, h: 10, t: 4 };
     case 'straight':
-      return { w: ri(r, 5, 9), h: 2 };
+      return { w: ri(r, 7, 11), h: 3 };
     case 'bend':
-      return { w: ri(r, 4, 6), h: ri(r, 4, 6), t: 2 };
+      return { w: ri(r, 6, 8), h: ri(r, 6, 8), t: 3 };
     case 'tee':
-      return { w: ri(r, 6, 8), h: ri(r, 4, 5), t: 2 };
+      return { w: ri(r, 9, 11), h: ri(r, 6, 7), t: 3 };
     case 'crossing':
-      return { w: ri(r, 6, 8), h: ri(r, 6, 8), t: 2 };
+      return { w: ri(r, 9, 11), h: ri(r, 9, 11), t: 3 };
   }
 }
 
@@ -199,7 +209,7 @@ export const FN: Record<string, BlockFn> = {
     t: 'entry',
     cat: 'Entry',
     sh: ['rect'],
-    pp: (r) => ({ w: 6, h: ri(r, 3, 4) }),
+    pp: (r) => ({ w: 8, h: 5 }),
     g: 4,
     fx: [
       ['gate', 1, 'gate'],
@@ -212,7 +222,7 @@ export const FN: Record<string, BlockFn> = {
     t: 'entry',
     cat: 'Entry',
     sh: ['rect'],
-    pp: (r) => ({ w: 8, h: ri(r, 5, 6) }),
+    pp: (r) => ({ w: 10, h: 7 }),
     g: 6,
     fx: [
       ['vehicle', 2],
@@ -225,8 +235,8 @@ export const FN: Record<string, BlockFn> = {
     t: 'entry',
     cat: 'Entry',
     sh: ['rect'],
-    pp: (r) => ({ w: 2, h: ri(r, 4, 5) }),
-    g: 2,
+    pp: (r) => ({ w: 3, h: ri(r, 6, 7) }),
+    g: 3,
     fx: [['vent', 1]],
     act: ['D: Weld shut (closed until cut open).', 'A: Cut open (needs a breaching tool). Small groups only.'],
   },
@@ -236,7 +246,7 @@ export const FN: Record<string, BlockFn> = {
     t: 'core',
     cat: 'Core',
     sh: ['rect', 'cross'],
-    pp: (r, k) => (k === 'cross' ? { w: 7, h: 7, t: 3 } : { w: ri(r, 6, 7), h: 6 }),
+    pp: (r, k) => (k === 'cross' ? { w: 10, h: 10, t: 4 } : { w: ri(r, 9, 10), h: 8 }),
     fx: [
       ['antiwarp', 1, 'center'],
       ['cmdtable', 1],
@@ -304,7 +314,7 @@ export const FN: Record<string, BlockFn> = {
     t: 'corridor',
     cat: 'Defensive',
     sh: ['straight'],
-    pp: (r) => ({ w: ri(r, 9, 11), h: 2 }),
+    pp: (r) => ({ w: ri(r, 12, 15), h: 3 }),
     fx: [
       ['turret', 1, 'end'],
       ['lights', 2],
@@ -316,7 +326,7 @@ export const FN: Record<string, BlockFn> = {
     t: 'connector',
     cat: 'Defensive',
     sh: ['rect'],
-    pp: (r) => ({ w: ri(r, 4, 5), h: ri(r, 4, 5) }),
+    pp: (r) => ({ w: ri(r, 6, 7), h: ri(r, 6, 7) }),
     fx: [
       ['scanner', 1],
       ['turret', 2],
@@ -335,7 +345,7 @@ export const FN: Record<string, BlockFn> = {
     t: 'connector',
     cat: 'Defensive',
     sh: ['rect'],
-    pp: () => ({ w: 3, h: 4 }),
+    pp: () => ({ w: 4, h: 5 }),
     fx: [['blastdoor', 2]],
     act: ['D: Seal (shut until breached or power is cut).', 'A: Breach (slow; needs a breaching tool).'],
   },

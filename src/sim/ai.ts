@@ -88,6 +88,19 @@ export function defenderAI(): (b: Battle) => void {
         }
       }
     }
+    // reinforce: idle groups within 2 rooms of a fight join it (no defeat in detail, v1.4)
+    const fightRooms = gs.filter((g) => b.members(g).some((u) => u.vis.length)).map((g) => b.groupRoom(g)).filter((r) => r >= 0);
+    for (const g of gs) {
+      if (g.pending || g.order?.kind === 'action' || b.members(g).some((u) => u.vis.length)) continue;
+      const here = b.groupRoom(g);
+      if (here < 0) continue;
+      const dist = M.roomDist([here], false);
+      const target = fightRooms.filter((r) => r !== here && dist[r]! <= 2).sort((a, c) => dist[a]! - dist[c]!)[0];
+      if (target !== undefined && g.order?.room !== target) {
+        b.issue(g.id, { kind: 'clear', room: target });
+        b.issue(g.id, { kind: 'hold', room: g.room }, true);
+      }
+    }
     const threatRooms = new Set<number>();
     for (const id of b.seen.def) threatRooms.add(b.roomOf(b.units[id]!));
     const nearCore = [...threatRooms].some((r) => r >= 0 && M.coreDist[r]! <= 1);

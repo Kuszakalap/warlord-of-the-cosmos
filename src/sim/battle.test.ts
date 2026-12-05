@@ -24,8 +24,8 @@ describe('HQ battle (Prototype 1)', () => {
     const b = new Battle(setup(3));
     const att = b.units.filter((u) => u.side === 'att');
     const def = b.units.filter((u) => u.side === 'def' && u.kind === 'soldier');
-    expect(att).toHaveLength(40);
-    expect(def).toHaveLength(25);
+    expect(att).toHaveLength(15);
+    expect(def).toHaveLength(15);
     for (const u of att) expect(b.roomOf(u)).toBe(-1);
     for (const u of def) expect(b.roomOf(u)).toBeGreaterThanOrEqual(0);
   });

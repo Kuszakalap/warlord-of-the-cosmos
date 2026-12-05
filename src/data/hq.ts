@@ -200,7 +200,7 @@ export function deal(seed: number, uid: { n: number } = { n: 0 }): Block[] {
   out.push(makeBlock(r, uid, pick(r, ENTRIES), true));
   out.push(makeBlock(r, uid, 'command', true));
   for (const n of ['generator', 'security', 'lifesupport']) out.push(makeBlock(r, uid, n, true));
-  for (let i = 0; i < 4; i++) out.push(makeBlock(r, uid, 'corridor', true));
+  for (let i = 0; i < RULES.CORRIDORS; i++) out.push(makeBlock(r, uid, 'corridor', true));
   const cnt: Record<string, number> = {};
   while (out.length < RULES.SET_SIZE) {
     const f = pick(r, POOL);
@@ -720,7 +720,7 @@ export function aiBuild(seed: number): AIBuild {
     const core = left.find((b) => fn(b.fn).t === 'core');
     const entB = left.find((b) => fn(b.fn).t === 'entry');
     const prefs: Block[] = [];
-    if (entB && st.placed.size >= 6) prefs.push(entB);
+    if (entB && st.placed.size >= Math.ceil(st.set.length / 3)) prefs.push(entB);
     if (core && !entB) prefs.push(core);
     const pool = left.filter((x) => ROLE(x) !== 'entry' && ROLE(x) !== 'core' && (ROLE(x) !== 'inner' || !core));
     pool.sort((x, y) => order[ROLE(x)]! - order[ROLE(y)]! || y.cells.length - x.cells.length);

@@ -1,13 +1,16 @@
 /**
- * Rosters and groups before deployment (D84–D90, `spec/04` §4.15).
- * Defenders: 5 random types, types 4–5 have 2 full rerolls each, 0–10 per type, 25 max.
- * Attackers: 3 types (globally sourced), 2 full rerolls each, 40 max.
+ * Rosters and groups before deployment (D84–D90, D95, `spec/04` §4.15).
+ * Defenders: 5 random types, types 4–5 have 2 full rerolls each, 0–10 per type.
+ * Attackers: 3 types (globally sourced), 2 full rerolls each.
+ * Both sides: 15 soldiers at most (D95, replaces 25 vs 40).
  */
 import { rng, childSeed } from '@/shared/rng';
 import { BODIES, FORMS, TOOLS, genUnit, type Loadout } from '@/data/units';
 import { autoPlan, type Plan } from './plans';
 
 export type Side = 'att' | 'def';
+/** Most soldiers per side (D95: 15 vs 15). */
+export const MAX_UNITS = 15;
 export interface UnitType {
   id: number;
   seed: number;
@@ -53,10 +56,10 @@ export function newRoster(side: Side, seed: number): Roster {
   const r = rng(seed * 131 + (side === 'att' ? 7 : 3));
   if (side === 'def') {
     const types = [0, 1, 2, 3, 4].map((i) => makeType(i, childSeed(r), i >= 3 ? 2 : 0));
-    return { side, types, counts: [5, 5, 5, 5, 5], max: 25, perTypeMax: 10 };
+    return { side, types, counts: [3, 3, 3, 3, 3], max: MAX_UNITS, perTypeMax: 10 };
   }
   const types = [0, 1, 2].map((i) => makeType(i, childSeed(r), 2));
-  return { side, types, counts: [14, 13, 13], max: 40, perTypeMax: 40 };
+  return { side, types, counts: [5, 5, 5], max: MAX_UNITS, perTypeMax: MAX_UNITS };
 }
 
 /** A full reroll of one type (D87, D88). */

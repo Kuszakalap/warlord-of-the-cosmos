@@ -131,7 +131,7 @@ export class BattleView {
     const M = b.map;
     const ver = [
       b.power ? 1 : 0,
-      M.doors.map((d) => d.state[0]).join(''),
+      M.doors.map((d) => d.state.charAt(0) + (d.ajar ? 1 : 0)).join(''),
       M.fixtures.map((f) => (f.toppled ? 't' : f.destroyed ? 'd' : '.')).join(''),
       this.side === 'att' ? [...b.discovered].join('') + [...b.knownShape].join('') : '',
       this.names ? 1 : 0,
@@ -238,8 +238,15 @@ export class BattleView {
         c.rect(mx, my, 6, 6, { mod: 1, fill: d.state === 'sealed' ? 1 : 0.5, w: 1.2 });
         if (d.state === 'sealed') c.rect(mx, my, 10, 10, { mod: 1, w: 1 });
       };
-      if (d.state === 'breached') {
+      if (d.ajar) {
+        // someone is in the doorway: drawn open
         if (!d.gate) drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: true, opt: false }, CELL, false);
+        continue;
+      }
+      if (d.state === 'breached') {
+        // lock broken: the door is shut but anyone can open it
+        if (d.gate) c.line(d.p0[0] * CELL, d.p0[1] * CELL, d.p1[0] * CELL, d.p1[1] * CELL, { mod: 1, w: 1.2, dash: [3, 3] });
+        else drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: false, opt: false }, CELL, false);
         continue;
       }
       lockMark();

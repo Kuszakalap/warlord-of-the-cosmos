@@ -30,12 +30,14 @@ export interface Room {
   gate: number;
 }
 /**
- * Door states (user 2026-12-05, D92): every door starts **locked**. Defenders pass locked doors; attackers must
- * breach them. Breaching with a breaching tool **destroys** the door; otherwise it is **breached** (forced open)
- * and the defender can relock it from the security office. **Sealed** = lockdown (blast doors): nobody passes.
- * Open doors (breached, destroyed) let sight through; locked and sealed doors block it.
+ * Door states (D92): every door starts **locked**. Defenders pass locked doors; attackers must breach them.
+ * Breaching with a breaching tool **destroys** the door (a permanent opening); otherwise its lock is broken
+ * (**breached**): it still swings shut, anyone may pass, and the defender can relock it from the security
+ * office. **Sealed** = lockdown (blast doors): nobody passes. Doors close behind units (v1.4): sight passes a
+ * door only while it is destroyed or someone stands in the doorway (`ajar`).
  */
 export type DoorState = 'locked' | 'sealed' | 'breached' | 'destroyed';
+/** Free passage for everyone (no breaching needed). */
 export const doorOpen = (s: DoorState): boolean => s === 'breached' || s === 'destroyed';
 export interface BDoor {
   idx: number;
@@ -55,6 +57,8 @@ export interface BDoor {
   breach: number;
   /** Unit currently breaching it, or -1. */
   breaker: number;
+  /** Held open this tick by someone in the doorway (sight passes). */
+  ajar: boolean;
 }
 export interface BFixture {
   idx: number;
@@ -131,7 +135,7 @@ export class BattleMap {
       const r = this.rooms[byId.get(id)!]!;
       const gate = rotData(b, pl.rot).gate;
       if (!gate.length) continue;
-      const gd: BDoor = { idx: this.doors.length, a: r.idx, b: -1, gate: true, cellsA: [], cellsB: [], p0: [0, 0], p1: [0, 0], d: gate[0]!.d, state: 'locked', breach: 0, breaker: -1 };
+      const gd: BDoor = { idx: this.doors.length, a: r.idx, b: -1, gate: true, cellsA: [], cellsB: [], p0: [0, 0], p1: [0, 0], d: gate[0]!.d, state: 'locked', breach: 0, breaker: -1, ajar: false };
       const pts: [number, number][] = [];
       for (const e of gate) {
         const i = this.idx(e.x + pl.ox + M, e.y + pl.oy + M);
@@ -163,7 +167,7 @@ export class BattleMap {
       if (!d.open) continue;
       const a = byId.get(d.a)!;
       const b = byId.get(d.b)!;
-      const bd: BDoor = { idx: this.doors.length, a, b, gate: false, cellsA: [], cellsB: [], p0: [d.p0[0] + M, d.p0[1] + M], p1: [d.p1[0] + M, d.p1[1] + M], d: d.d, state: 'locked', breach: 0, breaker: -1 };
+      const bd: BDoor = { idx: this.doors.length, a, b, gate: false, cellsA: [], cellsB: [], p0: [d.p0[0] + M, d.p0[1] + M], p1: [d.p1[0] + M, d.p1[1] + M], d: d.d, state: 'locked', breach: 0, breaker: -1, ajar: false };
       for (const e of d.edges) {
         const i = this.idx(e.x + M, e.y + M);
         const j = this.step(i, e.d);
@@ -259,12 +263,13 @@ export class BattleMap {
     if (x < 0 || y < 0 || x >= this.W || y >= this.H) return -1;
     return y * this.W + x;
   }
-  /** Whether the edge (i, d) is open: no wall, or an open (breached / destroyed) door. Used for sight. */
+  /** Whether sight crosses edge (i, d): no wall, or a destroyed door, or a door held open by someone in it. */
   passEdge(i: number, d: number): boolean {
     const e = this.edge[i * 4 + d]!;
     if (e === 0) return true;
     if (e === 1) return false;
-    return doorOpen(this.doors[e - 2]!.state);
+    const D = this.doors[e - 2]!;
+    return D.state === 'destroyed' || D.ajar;
   }
   /**
    * Movement across edge (i, d) for a side: 0 = free, >0 = extra cost (attackers breaching a door), -1 = blocked.

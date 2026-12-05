@@ -159,6 +159,8 @@ export interface Unit {
   vis: number[];
   moving: boolean;
   waitT: number;
+  /** Seconds without moving (dug-in bonus, v1.4). */
+  stillT: number;
   /** Resolved settings cache (for Inspect). */
   s: Settings;
   /** Turret fixture index. */
@@ -346,7 +348,8 @@ export class Battle {
   }
   /** Default defender start: core first, then rooms on the routes from the entries. */
   defaultDefRoom(gi: number): number {
-    const order = this.defenceRooms();
+    // concentrate (v1.4): the command room and the one room in front of it on the main entry route
+    const order = this.defenceRooms().slice(0, 2);
     return order[gi % order.length]!;
   }
   /** Rooms worth holding, best first: command room, then rooms on the shortest entry→core routes. */
@@ -416,6 +419,7 @@ export class Battle {
       vis: [],
       moving: false,
       waitT: 0,
+      stillT: 0,
       s: { ...AUTO },
       fx: -1,
     };
@@ -659,6 +663,13 @@ export class Battle {
   }
   private vision(): void {
     const M = this.map;
+    // doors swing shut unless someone stands in the doorway (v1.4)
+    for (const D of M.doors) D.ajar = false;
+    for (const u of this.units) {
+      if (!u.alive || u.retreated || u.kind !== 'soldier') continue;
+      const c = M.cellAt(u.x, u.y);
+      for (const D of M.doors) if (D.state === 'breached' || (D.state === 'locked' && u.side === 'def')) if (D.cellsA.includes(c) || D.cellsB.includes(c)) D.ajar = true;
+    }
     for (const side of ['att', 'def'] as Side[]) this.seen[side] = new Set();
     const live = this.units.filter((u) => u.alive && !u.retreated);
     for (const u of live) {
@@ -1082,6 +1093,7 @@ export class Battle {
       if (u.channel) return;
     }
     this.move(u, dt);
+    u.stillT = u.moving ? 0 : u.stillT + dt;
     this.fire(u, dt);
   }
 
@@ -1587,6 +1599,8 @@ export class Battle {
     const type = w.dmg;
     let p = u.kind === 'turret' ? (d > F.opt ? F.acc * (1 - 0.65 * ((d - F.opt) / Math.max(1, F.max - F.opt))) : F.acc) : hitChance(w.k, d, type);
     if (u.moving) p *= 0.8;
+    // home advantage (v1.4, proposal): defenders settled in a room for 4 s aim 25 % better
+    if (u.side === 'def' && u.kind === 'soldier' && u.stillT > 4) p = Math.min(1, p * 1.25);
     const cov = F.lob ? 0 : M.coverAgainst(u.x, u.y, tg.x, tg.y);
     if (cov === 2) p *= 0.5;
     else if (cov === 1 && type !== 'kinetic') p *= 0.7;
@@ -1629,11 +1643,12 @@ export class Battle {
         if (de > R) continue;
         this.damage(e, F.dmg * raw * 0.5, type, u);
       }
-      if (F.breaks || splash >= 2) this.breakCover(sx, sy, R);
+      if (F.breaks) this.breakCover(sx, sy, R);
+      else if (splash >= 2) this.breakCover(sx, sy, R, false);
     }
     this.shots.push({ x0: u.x, y0: u.y, x1: anyHit || !splash ? tg.x : sx, y1: anyHit || !splash ? tg.y : sy, t: this.t, type, hit: anyHit, splash, side: u.side });
   }
-  private breakCover(x: number, y: number, R: number): void {
+  private breakCover(x: number, y: number, R: number, doors = true): void {
     const M = this.map;
     for (const f of M.fixtures) {
       if (f.destroyed || f.cover === 0 || Math.hypot(f.x - x, f.y - y) > R) continue;
@@ -1643,7 +1658,7 @@ export class Battle {
       M.blocked[f.cell] = 0;
     }
     for (const D of M.doors) {
-      if (D.state === 'destroyed') continue;
+      if (!doors || D.state === 'destroyed') continue;
       const mx = (D.p0[0] + D.p1[0]) / 2;
       const my = (D.p0[1] + D.p1[1]) / 2;
       if (Math.hypot(mx - x, my - y) <= R + 0.5) {

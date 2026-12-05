@@ -27,8 +27,8 @@ function setSide(side) {
   $('sAtt').setAttribute('aria-pressed', side === 'att');
   $('sDef').setAttribute('aria-pressed', side === 'def');
   $('sideTxt').textContent = side === 'att'
-    ? 'You start outside the HQ and see only rooms you have entered. Reach the command room and hold it for 60 s before the 15-minute timer runs out. Up to 40 soldiers in 3 types.'
-    : 'You know your whole base and see attackers through your soldiers, turrets and cameras. Hold out until the timer runs out, or wipe the attackers out. Up to 25 soldiers in 5 types.';
+    ? 'You start outside the HQ and see only rooms you have entered. Reach the command room and hold it for 60 s before the 15-minute timer runs out. Up to 15 soldiers in 3 types. Every door is locked: your soldiers breach them (a breaching tool is faster and destroys the door).'
+    : 'You know your whole base and see attackers through your soldiers, turrets and cameras. Hold out until the timer runs out, or wipe the attackers out. Up to 15 soldiers in 5 types. Your soldiers pass your own locked doors; attackers must breach them.';
   roster = newRoster(side, S.bSeed);
   groups = autoGroups(roster);
   loadHQ();
@@ -99,7 +99,7 @@ function renderSetup() {
   $('gHead').innerHTML = `<tr><th>Colour</th><th>Group</th>${roster.types.map((t, i) => `<th title="${esc(t.name)}">Type ${i + 1}</th>`).join('')}<th>Plan</th><th title="Automatic: the group does room actions on its own when needed">Room actions</th><th>${S.side === 'att' ? 'Entry' : 'Starts in'}</th><th></th></tr>`;
   $('gBody').innerHTML = groups.map((g, gi) => `<tr><td><input type="color" data-gcol="${gi}" value="${g.color ?? GROUP_COLOURS[gi % GROUP_COLOURS.length]}" aria-label="Group colour"></td><td><input type="text" data-gn="${gi}" value="${esc(g.name)}" aria-label="Group name"></td>${roster.types.map((_, i) => `<td><input type="number" min="0" max="${roster.perTypeMax}" data-gc="${gi}:${i}" value="${g.counts[i] ?? 0}" aria-label="Type ${i + 1} in this group"></td>`).join('')}<td><select data-gp="${gi}" aria-label="Plan"><option value="auto">Auto (from loadout)</option>${PRESET_NAMES.map((p) => `<option ${g.plan === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></td><td><select data-ga="${gi}" aria-label="Room actions"><option value="auto" ${g.acts !== 'manual' ? 'selected' : ''}>Automatic</option><option value="manual" ${g.acts === 'manual' ? 'selected' : ''}>Manual</option></select></td><td><select data-gs="${gi}" aria-label="Start">${starts.map((o) => `<option value="${o.v}" ${g.start === o.v ? 'selected' : ''}>${esc(o.n)}</option>`).join('')}</select></td><td><button class="btn sm" data-gx="${gi}" aria-label="Remove group">✕</button></td></tr>`).join('');
   validate();
-  $('enemyTxt').textContent = `The AI ${S.side === 'att' ? 'defends with up to 25 soldiers in 5 types' : 'attacks with up to 40 soldiers in 3 types'}, fills its roster to the maximum and uses the same orders as you. You only learn what they field by seeing them.`;
+  $('enemyTxt').textContent = `The AI ${S.side === 'att' ? 'defends with up to 15 soldiers in 5 types' : 'attacks with up to 15 soldiers in 3 types'}, fills its roster to the maximum and uses the same orders as you. You only learn what they field by seeing them.`;
 }
 function startOptions() {
   if (!map) return [{ v: -1, n: 'Auto' }];

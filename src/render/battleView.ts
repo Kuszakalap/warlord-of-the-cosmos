@@ -41,6 +41,11 @@ export class BattleView {
   hoverRoom = -1;
   glow = true;
   names = true;
+  /** Group colours (#rrggbb) by group id; UI only. */
+  groupColour(gid: number): number {
+    const c = this.b.groups[gid]?.color ?? '#ffffff';
+    return parseInt(c.slice(1), 16);
+  }
 
   constructor(
     readonly b: Battle,
@@ -320,8 +325,12 @@ export class BattleView {
       const g = this.unitGfx.get(u.id)!;
       const x = g.position.x;
       const y = g.position.y;
-      const sel = u.side === this.side && u.group === this.selected;
-      if (sel) o.circle(x, y, CELL * 0.62).stroke({ width: 1.4, color: MOD_COLOUR, alpha: 0.8 });
+      const own = u.side === this.side && u.group >= 0;
+      const sel = own && u.group === this.selected;
+      if (own) {
+        const gc = this.groupColour(u.group);
+        o.circle(x, y, CELL * 0.6).stroke({ width: sel ? 2.2 : 1.4, color: gc, alpha: 0.9 });
+      }
       // health (and shield)
       const w = CELL * 0.8;
       const frac = u.hp / u.maxHp;
@@ -339,9 +348,10 @@ export class BattleView {
       }
       if (u.burnT > 0) o.circle(x, y, CELL * 0.4).stroke({ width: 1, color: 0xffb36b, alpha: 0.5 + 0.4 * Math.sin(t * 15) });
     }
-    // selected group's order line(s)
-    const g = b.groups[this.selected];
-    if (g && g.side === this.side) {
+    // every own group's order line(s), in the group colour
+    for (const g of b.groups) {
+      if (g.side !== this.side || !b.members(g).length) continue;
+      const gc = this.groupColour(g.id);
       const c0 = b.groupCentre(g);
       const lines: { x: number; y: number }[] = [];
       const targetOf = (ord: { kind: string; room?: number; group?: number } | null, fallbackRoom: number) => {
@@ -349,18 +359,19 @@ export class BattleView {
         if (ord.group !== undefined && ord.group >= 0) {
           const tg = b.groups[ord.group];
           if (tg) {
-            const lk = b.lastKnown[this.side].get(tg.id);
             if (tg.side === this.side) return b.groupCentre(tg);
+            const lk = b.lastKnown[this.side].get(tg.id);
             if (lk) return lk;
           }
           return null;
         }
+        if (ord.kind === 'stop' || ord.kind === 'hold' && ord.room === undefined) return null;
         const r = ord.room ?? fallbackRoom;
         const room = M.rooms[r];
         return room ? { x: room.cx, y: room.cy } : null;
       };
       const first = targetOf(g.pending?.order ?? g.order, g.room);
-      if (first) lines.push(first);
+      if (first && Math.hypot(first.x - c0.x, first.y - c0.y) > 1.5) lines.push(first);
       for (const q of g.queue) {
         const p = targetOf(q, -1);
         if (p) lines.push(p);
@@ -368,8 +379,8 @@ export class BattleView {
       let px = c0.x;
       let py = c0.y;
       lines.forEach((p, i) => {
-        o.moveTo(px * CELL, py * CELL).lineTo(p.x * CELL, p.y * CELL).stroke({ width: i ? 1 : 1.6, color: MOD_COLOUR, alpha: i ? 0.35 : 0.7 });
-        o.circle(p.x * CELL, p.y * CELL, 4).stroke({ width: 1.2, color: MOD_COLOUR, alpha: i ? 0.35 : 0.8 });
+        o.moveTo(px * CELL, py * CELL).lineTo(p.x * CELL, p.y * CELL).stroke({ width: i ? 1 : 1.6, color: gc, alpha: i ? 0.35 : 0.6 });
+        o.circle(p.x * CELL, p.y * CELL, 4).stroke({ width: 1.2, color: gc, alpha: i ? 0.35 : 0.8 });
         px = p.x;
         py = p.y;
       });

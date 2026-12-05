@@ -186,6 +186,8 @@ export interface Group {
   actor: number;
   quick: ActionKey | null;
   lastLostT: number;
+  /** UI colour (GroupSpec.color). */
+  color: string;
 }
 export interface ShotFx {
   x0: number;
@@ -294,6 +296,7 @@ export class Battle {
         actor: -1,
         quick: null,
         lastLostT: -99,
+        color: gs.color ?? '#ffffff',
       };
       this.groups.push(g);
       // spawn cells
@@ -569,7 +572,7 @@ export class Battle {
       case 'stop':
         return this.groupRoom(g);
       case 'retreat':
-        return this.nearestEntry(g);
+        return o.room !== undefined && this.map.entryRooms.includes(o.room) ? o.room : this.nearestEntry(g);
       default:
         return this.groupRoom(g);
     }
@@ -1212,8 +1215,8 @@ export class Battle {
         return;
       }
     }
-    // order slot
-    if (g.room >= 0) {
+    // order slot (only under an order: idle attackers wait outside)
+    if (o && g.room >= 0) {
       if (g.slotRoom !== g.room || !g.slots.has(u.id)) this.assignSlots(g);
       const slot = g.slots.get(u.id);
       if (slot !== undefined) this.setGoal(u, slot);

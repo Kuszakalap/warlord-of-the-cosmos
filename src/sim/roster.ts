@@ -30,7 +30,11 @@ export interface GroupSpec {
   plan: string;
   /** Attackers: entry room index; defenders: starting room index. -1 = auto. */
   start: number;
+  /** Group colour for markers and order arrows (UI only; picked by the player). */
+  color?: string;
 }
+/** Default group colours: distinct from the side hues and the fixed armour colours (D66). */
+export const GROUP_COLOURS = ['#ffd166', '#c792ea', '#9ef07a', '#ff8fab', '#ffb36b', '#f472d0', '#8fb3ff', '#e9e46a', '#d4a373', '#a3e4ff'];
 
 export function typeName(u: Loadout): string {
   const body = BODIES[u.body].n.replace(' trooper', '').replace(' suit', '').replace(' rig', '');
@@ -91,7 +95,7 @@ export function autoGroups(ro: Roster): GroupSpec[] {
     parts.forEach((p, k) => {
       const counts = ro.types.map(() => 0);
       counts[i] = p;
-      out.push({ name: t.name + (parts.length > 1 ? ' ' + 'AB'[k] : ''), counts, plan: 'auto', start: -1 });
+      out.push({ name: t.name + (parts.length > 1 ? ' ' + 'AB'[k] : ''), counts, plan: 'auto', start: -1, color: GROUP_COLOURS[out.length % GROUP_COLOURS.length]! });
     });
   });
   return out.slice(0, 10);

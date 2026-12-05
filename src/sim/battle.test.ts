@@ -46,4 +46,18 @@ describe('HQ battle (Prototype 1)', () => {
     }
     console.log(outcomes.join('\n'));
   }, 120_000);
+
+  it('replays a battle exactly from its order log', () => {
+    const a = run(5, 150);
+    const r = new Battle(setup(5));
+    r.replay = a.orderLog;
+    while (r.tickN < a.tickN) r.step();
+    expect(r.units.map((u) => [u.x.toFixed(3), u.y.toFixed(3), u.hp.toFixed(2)])).toEqual(a.units.map((u) => [u.x.toFixed(3), u.y.toFixed(3), u.hp.toFixed(2)]));
+    expect(r.outcome).toBe(a.outcome);
+  });
+
+  it('defenders deploy only in barracks', () => {
+    const b = new Battle(setup(4));
+    for (const u of b.units) if (u.side === 'def' && u.kind === 'soldier') expect(b.map.rooms[b.roomOf(u)]!.fn).toBe('barracks');
+  });
 });

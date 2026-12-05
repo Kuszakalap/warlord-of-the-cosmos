@@ -201,6 +201,8 @@ export function deal(seed: number, uid: { n: number } = { n: 0 }): Block[] {
   out.push(makeBlock(r, uid, 'command', true));
   for (const n of ['generator', 'security', 'lifesupport']) out.push(makeBlock(r, uid, n, true));
   for (let i = 0; i < RULES.CORRIDORS; i++) out.push(makeBlock(r, uid, 'corridor', true));
+  // defenders deploy from barracks (D99): every set has one
+  out.push(makeBlock(r, uid, 'barracks', true));
   const cnt: Record<string, number> = {};
   while (out.length < RULES.SET_SIZE) {
     const f = pick(r, POOL);

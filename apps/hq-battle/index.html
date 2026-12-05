@@ -15,6 +15,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-u
 h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.15}
 button,input,select,textarea{font:inherit;color:inherit}
 [hidden]{display:none!important}
+#battle.replaying .marks,#battle.replaying .gcard .acts,#battle.replaying #quit{display:none!important}
 .btn{color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:36px;padding:0 12px;cursor:pointer}
 .btn:hover{color:var(--ink);border-color:#2d454d}
 .btn[aria-pressed=true]{color:#03140f;background:var(--side);border-color:var(--side)}
@@ -53,7 +54,12 @@ table.groups td{padding:4px 6px;border-bottom:1px solid #12222a}
 table.groups input[type=text]{width:100%}
 .warn{color:var(--att)}
 .ok{color:var(--side)}
-.hqprev{width:100%;max-width:560px;aspect-ratio:60/44;background:#071217;border-radius:8px;border:1px solid var(--line)}
+.hqprev{width:100%;max-width:820px;aspect-ratio:16/10;background:#071217;border-radius:8px;border:1px solid var(--line);cursor:pointer;display:block;margin-top:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:flex;align-items:center;gap:6px;border:1.5px solid var(--gc);border-radius:6px;padding:3px 9px;background:color-mix(in srgb,var(--gc) 14%,transparent);color:var(--ink);cursor:pointer;font:500 13px Inter,sans-serif}
+.chip[aria-pressed=true]{background:var(--gc);color:#060a0d}
+.chip small{opacity:.8}
+.startbtn{background:none;border:1px dashed var(--line);border-radius:6px;color:var(--ink);padding:4px 8px;cursor:pointer;white-space:nowrap}
 
 /* ---------- battle ---------- */
 #battle{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
@@ -135,7 +141,6 @@ table.groups input[type=text]{width:100%}
     </div>
     <textarea id="hqJson" placeholder="Paste the layout from the HQ builder's Confirm HQ panel" hidden></textarea>
     <p id="hqMsg" class="mute" style="font-size:13.5px;margin:6px 0"></p>
-    <canvas id="hqPrev" class="hqprev" hidden></canvas>
   </section>
   <section class="sec">
     <h2>Your roster <small id="rosterTxt"></small></h2>
@@ -145,6 +150,11 @@ table.groups input[type=text]{width:100%}
     <h2>Your groups <small>up to 10; a group can be one type or a mix</small></h2>
     <table class="groups"><thead id="gHead"></thead><tbody id="gBody"></tbody></table>
     <div class="row" style="margin-top:8px"><button class="btn sm" id="gAuto">Suggest groups</button><button class="btn sm" id="gAdd">Add group</button><span id="gMsg" style="font-size:13.5px"></span></div>
+  </section>
+  <section class="sec">
+    <h2>Deployment <small id="depTxt"></small></h2>
+    <div class="chips" id="chips" role="group" aria-label="Pick a group, then click where it starts"></div>
+    <canvas id="hqPrev" class="hqprev" aria-label="HQ map: click a marker to set where the selected group starts"></canvas>
   </section>
   <section class="sec">
     <h2>Start</h2>
@@ -162,6 +172,7 @@ table.groups input[type=text]{width:100%}
     <span class="timer" id="timer" title="Time until defender reinforcements arrive">15:00</span>
     <span class="cap">Command room <span class="bar"><i id="capBar"></i></span><span id="capTxt">0 %</span></span>
     <div class="grp" role="group" aria-label="Speed"><button class="btn sm" data-sp="0" title="Pause (Space): a development crutch">❚❚</button><button class="btn sm" data-sp="0.5">½×</button><button class="btn sm" data-sp="1" aria-pressed="true">1×</button><button class="btn sm" data-sp="2">2×</button><button class="btn sm" data-sp="4">4×</button></div>
+    <div class="grp" id="rbar" hidden><span class="badge" style="background:var(--w)">Replay</span><input type="range" id="rSeek" min="0" max="1" value="0" step="1" aria-label="Replay position" style="width:220px"><span class="mute" id="rTime" style="font-size:13px;font-variant-numeric:tabular-nums"></span><label class="mute" style="font-size:13px"><input type="checkbox" id="rAll" checked> Show everything</label><button class="btn sm" id="rExit">Exit replay</button></div>
     <div class="grp"><button class="btn sm" id="fitV">Fit HQ</button><button class="btn sm" id="focusG">Follow group</button><label class="mute" style="font-size:13px"><input type="checkbox" id="names" checked> Names</label><label class="mute" style="font-size:13px"><input type="checkbox" id="glow" checked> Glow</label><button class="btn sm" id="quit">Back to setup</button></div>
   </div>
   <div class="wrap">

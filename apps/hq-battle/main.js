@@ -5,10 +5,10 @@ import { BODIES, FORMS, TOOLS, REAR, ARMOUR, DMG_INFO, strongVs, weakVs, unitSta
 import { mk, canvasPath } from '@/shared/draw';
 import { drawSoldier } from '@/render/art/soldierArt';
 import { drawBlock } from '@/render/art/hqArt';
-import { BattleMap } from '@/sim/map';
+import { BattleMap, MARGIN } from '@/sim/map';
 import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION } from '@/sim/battle';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
@@ -55,20 +55,100 @@ function loadHQ() {
   }
   drawHQPreview();
 }
+/* ---------- deployment map (v1.5): building outline, entrances / barracks, click to place groups ---------- */
+let activeGroup = 0, depMarkers = [];
+/** Where groups may start: attackers at the entrances, defenders only in barracks (D99). */
+function startOptions() {
+  if (!map) return [];
+  const M = map;
+  if (S.side === 'att')
+    return M.entryRooms.map((r) => {
+      const room = M.rooms[r];
+      const gx = room.gateOut.reduce((s, c) => s + M.cx(c), 0) / room.gateOut.length, gy = room.gateOut.reduce((s, c) => s + M.cy(c), 0) / room.gateOut.length;
+      const ox = gx - room.cx, oy = gy - room.cy, L = Math.hypot(ox, oy) || 1;
+      return { v: r, n: `${room.name} (${compass(room)})`, x: gx + (ox / L) * 2.5, y: gy + (oy / L) * 2.5 };
+    });
+  const bar = M.rooms.filter((r) => r.fn === 'barracks');
+  return (bar.length ? bar : [M.rooms[M.coreRoom]]).map((r, i) => ({ v: r.idx, n: (r.fn === 'barracks' ? 'Barracks' : 'Command room') + (bar.length > 1 ? ' ' + (i + 1) : ''), x: r.cx, y: r.cy }));
+}
+function fixStarts() {
+  const opts = startOptions();
+  if (!opts.length) return;
+  groups.forEach((g, i) => { if (!opts.some((o) => o.v === g.start)) g.start = opts[i % opts.length].v; });
+}
 function drawHQPreview() {
   const cv = $('hqPrev');
-  cv.hidden = !hq || S.side !== 'def';
-  if (cv.hidden) return;
-  const d = devicePixelRatio || 1, w = cv.clientWidth || 560, h = cv.clientHeight || 410;
+  if (!hq || !map) { cv.hidden = true; return; }
+  cv.hidden = false;
+  fixStarts();
+  const M = map, side = S.side, col = SIDE_COL.def;
+  const d = devicePixelRatio || 1, w = cv.clientWidth || 760, h = cv.clientHeight || 475;
   cv.width = w * d; cv.height = h * d;
   const g = cv.getContext('2d');
+  g.setTransform(d, 0, 0, d, 0, 0);
+  g.clearRect(0, 0, w, h);
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-  for (const k of hq.occ.keys()) { const [x, y] = k.split(',').map(Number); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1); }
-  const s = Math.min(w / ((x1 - x0 + 2) * 24), h / ((y1 - y0 + 2) * 24));
-  g.setTransform(d * s, 0, 0, d * s, d * (w / 2 - ((x0 + x1) / 2) * 24 * s), d * (h / 2 - ((y0 + y1) / 2) * 24 * s));
-  const c = mk(canvasPath(g), SIDE_COL.def, 1, 0.8 / s);
-  for (const [id, pl] of hq.placed) drawBlock(c, hq.byId.get(id), pl.rot, { ox: pl.ox, oy: pl.oy });
+  for (const r of M.rooms) for (const c of r.cells) { x0 = Math.min(x0, M.cx(c)); y0 = Math.min(y0, M.cy(c)); x1 = Math.max(x1, M.cx(c)); y1 = Math.max(y1, M.cy(c)); }
+  const pad = 6, s = Math.min(w / ((x1 - x0 + 2 * pad) * 24), h / ((y1 - y0 + 2 * pad) * 24));
+  const tx = w / 2 - ((x0 + x1) / 2) * 24 * s, ty = h / 2 - ((y0 + y1) / 2) * 24 * s;
+  const P = (x, y) => [tx + x * 24 * s, ty + y * 24 * s];
+  g.save();
+  g.setTransform(d * s, 0, 0, d * s, d * tx, d * ty);
+  const c = mk(canvasPath(g), col, 1, 0.8 / s);
+  if (side === 'def') {
+    for (const [id, pl] of hq.placed) drawBlock(c, hq.byId.get(id), pl.rot, { ox: pl.ox + MARGIN, oy: pl.oy + MARGIN });
+  } else {
+    // attackers know only the outline and the entrances
+    for (const r of M.rooms) for (const i of r.cells) {
+      const x = i % M.W, y = Math.floor(i / M.W);
+      c.rect((x + 0.5) * 24, (y + 0.5) * 24, 24, 24, { fill: 0.07, w: 0 });
+      for (let dd = 0; dd < 4; dd++) {
+        const j = M.step(i, dd);
+        if (j >= 0 && M.room[j] >= 0) continue;
+        const seg = [[x, y, x + 1, y], [x + 1, y, x + 1, y + 1], [x, y + 1, x + 1, y + 1], [x, y, x, y + 1]][dd];
+        if (M.doorOn(i, dd) >= 0) continue;
+        c.line(seg[0] * 24, seg[1] * 24, seg[2] * 24, seg[3] * 24, { w: 1.6 });
+      }
+    }
+  }
+  for (const D of M.doors) if (D.gate) c.line(D.p0[0] * 24, D.p0[1] * 24, D.p1[0] * 24, D.p1[1] * 24, { mod: 1, w: 3 });
+  g.restore();
+  // start markers with the groups placed there
+  const opts = startOptions();
+  depMarkers = opts.map((o) => { const [x, y] = P(o.x, o.y); return { ...o, sx: x, sy: y }; });
+  g.font = '500 12px Inter, sans-serif';
+  g.textAlign = 'center';
+  for (const m of depMarkers) {
+    const here = groups.map((gr, i) => ({ gr, i })).filter(({ gr }) => gr.start === m.v);
+    if (side === 'def') {
+      const room = M.rooms[m.v];
+      g.fillStyle = 'rgba(63,224,176,.16)';
+      for (const ci of room.cells) { const [px, py] = P(ci % M.W, Math.floor(ci / M.W)); g.fillRect(px, py, 24 * s + 0.5, 24 * s + 0.5); }
+    }
+    g.beginPath(); g.arc(m.sx, m.sy, 16, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(6,10,13,.85)'; g.fill();
+    g.lineWidth = 2; g.strokeStyle = side === 'att' ? '#ff6b57' : '#3fe0b0'; g.stroke();
+    g.fillStyle = '#eaf6ff'; g.fillText(side === 'att' ? '⇣' : '⌂', m.sx, m.sy + 4);
+    g.fillStyle = '#d3e6e8'; g.fillText(m.n, m.sx, m.sy - 22);
+    here.forEach(({ gr, i }, k) => {
+      const cx = m.sx + (k - (here.length - 1) / 2) * 20, cy = m.sy + 28;
+      g.fillStyle = gr.color ?? '#fff'; g.fillRect(cx - 8, cy - 8, 16, 16);
+      g.lineWidth = i === activeGroup ? 2.5 : 1; g.strokeStyle = i === activeGroup ? '#ffffff' : '#000'; g.strokeRect(cx - 8, cy - 8, 16, 16);
+    });
+  }
+  $('depTxt').textContent = side === 'att' ? 'you only know the outline and the entrances · pick a group, then click an entrance' : 'defenders deploy only in barracks · pick a group, then click a barracks';
+  $('chips').innerHTML = groups.map((gr, i) => `<button class="chip" data-chip="${i}" aria-pressed="${i === activeGroup}" style="--gc:${gr.color}">${esc(gr.name)} <small>${esc(opts.find((o) => o.v === gr.start)?.n ?? '')}</small></button>`).join('');
 }
+$('hqPrev').addEventListener('click', (e) => {
+  const r = $('hqPrev').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const m = depMarkers.find((mm) => Math.hypot(mm.sx - x, mm.sy - y) < 30);
+  if (!m || !groups[activeGroup]) return;
+  groups[activeGroup].start = m.v;
+  activeGroup = (activeGroup + 1) % groups.length;
+  renderSetup();
+});
+$('chips').addEventListener('click', (e) => { const b = e.target.closest('[data-chip]'); if (!b) return; activeGroup = +b.dataset.chip; drawHQPreview(); });
+addEventListener('resize', () => { if (!$('setup').hidden) drawHQPreview(); });
 
 function soldierCanvas(cv, lo, col) {
   const d = devicePixelRatio || 1, w = 96, h = 96;
@@ -97,16 +177,13 @@ function renderSetup() {
   $('types').innerHTML = roster.types.map((t, i) => `<div class="type"><canvas data-t="${i}" aria-label="${esc(t.name)}"></canvas><div><b>${i + 1}. ${esc(t.name)}</b>${loadoutHtml(t.loadout)}<div class="ctl"><span class="step"><button data-dec="${i}" aria-label="Fewer">−</button><span>${roster.counts[i]}</span><button data-inc="${i}" aria-label="More">+</button></span>${t.rerollsLeft > 0 ? `<button class="btn sm" data-rr="${i}">Reroll (${t.rerollsLeft} left)</button>` : ''}</div></div></div>`).join('');
   roster.types.forEach((t, i) => soldierCanvas($('types').querySelector(`canvas[data-t="${i}"]`), t.loadout, col));
   // groups
+  fixStarts();
   const starts = startOptions();
   $('gHead').innerHTML = `<tr><th>Colour</th><th>Group</th>${roster.types.map((t, i) => `<th title="${esc(t.name)}">Type ${i + 1}</th>`).join('')}<th>Plan</th><th title="Automatic: the group does room actions on its own when needed">Room actions</th><th>${S.side === 'att' ? 'Entry' : 'Starts in'}</th><th></th></tr>`;
-  $('gBody').innerHTML = groups.map((g, gi) => `<tr><td><input type="color" data-gcol="${gi}" value="${g.color ?? GROUP_COLOURS[gi % GROUP_COLOURS.length]}" aria-label="Group colour"></td><td><input type="text" data-gn="${gi}" value="${esc(g.name)}" aria-label="Group name"></td>${roster.types.map((_, i) => `<td><input type="number" min="0" max="${roster.perTypeMax}" data-gc="${gi}:${i}" value="${g.counts[i] ?? 0}" aria-label="Type ${i + 1} in this group"></td>`).join('')}<td><select data-gp="${gi}" aria-label="Plan"><option value="auto">Auto (from loadout)</option>${PRESET_NAMES.map((p) => `<option ${g.plan === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></td><td><select data-ga="${gi}" aria-label="Room actions"><option value="auto" ${g.acts !== 'manual' ? 'selected' : ''}>Automatic</option><option value="manual" ${g.acts === 'manual' ? 'selected' : ''}>Manual</option></select></td><td><select data-gs="${gi}" aria-label="Start">${starts.map((o) => `<option value="${o.v}" ${g.start === o.v ? 'selected' : ''}>${esc(o.n)}</option>`).join('')}</select></td><td><button class="btn sm" data-gx="${gi}" aria-label="Remove group">✕</button></td></tr>`).join('');
+  $('gBody').innerHTML = groups.map((g, gi) => `<tr><td><input type="color" data-gcol="${gi}" value="${g.color ?? GROUP_COLOURS[gi % GROUP_COLOURS.length]}" aria-label="Group colour"></td><td><input type="text" data-gn="${gi}" value="${esc(g.name)}" aria-label="Group name"></td>${roster.types.map((_, i) => `<td><input type="number" min="0" max="${roster.perTypeMax}" data-gc="${gi}:${i}" value="${g.counts[i] ?? 0}" aria-label="Type ${i + 1} in this group"></td>`).join('')}<td><select data-gp="${gi}" aria-label="Plan"><option value="auto">Auto (from loadout)</option>${PRESET_NAMES.map((p) => `<option ${g.plan === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></td><td><select data-ga="${gi}" aria-label="Room actions"><option value="auto" ${g.acts !== 'manual' ? 'selected' : ''}>Automatic</option><option value="manual" ${g.acts === 'manual' ? 'selected' : ''}>Manual</option></select></td><td><button class="startbtn" data-gs="${gi}" title="Pick this group, then click a marker on the deployment map">📍 ${esc(starts.find((o) => o.v === g.start)?.n ?? 'choose on map')}</button></td><td><button class="btn sm" data-gx="${gi}" aria-label="Remove group">✕</button></td></tr>`).join('');
   validate();
+  drawHQPreview();
   $('enemyTxt').textContent = `The AI ${S.side === 'att' ? 'defends with up to 15 soldiers in 5 types' : 'attacks with up to 15 soldiers in 3 types'}, fills its roster to the maximum and uses the same orders as you. You only learn what they field by seeing them.`;
-}
-function startOptions() {
-  if (!map) return [{ v: -1, n: 'Auto' }];
-  if (S.side === 'att') return [{ v: -1, n: 'Auto (spread)' }, ...map.entryRooms.map((r) => ({ v: r, n: `${map.rooms[r].name} (${compass(map.rooms[r])})` }))];
-  return [{ v: -1, n: 'Auto (AI suggestion)' }, ...map.rooms.filter((r) => r.t !== 'entry').map((r) => ({ v: r.idx, n: r.name + (r.idx === map.coreRoom ? ' (core)' : '') }))];
 }
 function compass(r) {
   const cx = map.W / 2, cy = map.H / 2, a = Math.atan2(r.cy - cy, r.cx - cx);
@@ -144,17 +221,21 @@ $('gBody').addEventListener('change', (e) => {
   if (t.dataset.gp) groups[+t.dataset.gp].plan = t.value;
   if (t.dataset.gcol) groups[+t.dataset.gcol].color = t.value;
   if (t.dataset.ga) groups[+t.dataset.ga].acts = t.value;
-  if (t.dataset.gs) groups[+t.dataset.gs].start = +t.value;
   validate();
+  if (t.dataset.gcol || t.dataset.gn) drawHQPreview();
 });
-$('gBody').addEventListener('click', (e) => { const b = e.target.closest('button[data-gx]'); if (!b) return; groups.splice(+b.dataset.gx, 1); renderSetup(); });
+$('gBody').addEventListener('click', (e) => {
+  const st = e.target.closest('button[data-gs]');
+  if (st) { activeGroup = +st.dataset.gs; drawHQPreview(); $('hqPrev').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+  const b = e.target.closest('button[data-gx]'); if (!b) return; groups.splice(+b.dataset.gx, 1); renderSetup();
+});
 $('gAuto').onclick = () => { groups = autoGroups(roster); renderSetup(); };
 $('gAdd').onclick = () => { if (groups.length < 10) groups.push({ name: 'Group ' + (groups.length + 1), counts: roster.types.map(() => 0), plan: 'auto', start: -1, color: GROUP_COLOURS[groups.length % GROUP_COLOURS.length] }); renderSetup(); };
 $('start').onclick = () => startBattle();
 $('pace').onchange = (e) => { S.pace = +e.target.value; };
 
 /* ================= battle ================= */
-let B = null, view = null, speed = 1, acc = 0, lastT = 0, raf = 0, uiT = 0, lastSetup = null, followG = false;
+let B = null, view = null, curSetup = null, finalB = null, replay = null, speed = 1, acc = 0, lastT = 0, raf = 0, uiT = 0, lastSetup = null, followG = false;
 const mySide = () => S.side;
 
 async function startBattle(reuse) {
@@ -168,6 +249,10 @@ async function startBattle(reuse) {
     setup = { hq: S.hqSrc === 'json' ? H.importLayout(JSON.parse(S.json)) : H.aiHQ(S.hqSeed), seed: S.bSeed, pace: S.pace, att: S.side === 'att' ? mine : theirs, def: S.side === 'def' ? mine : theirs };
     lastSetup = { side: S.side, hqSrc: S.hqSrc, json: S.json, hqSeed: S.hqSeed, bSeed: S.bSeed, pace: S.pace, roster: JSON.stringify(roster), groups: JSON.stringify(groups) };
   }
+  curSetup = setup;
+  replay = null;
+  $('battle').classList.remove('replaying');
+  $('rbar').hidden = true;
   B = new Battle(setup);
   B.ai[enemy] = enemy === 'att' ? attackerAI() : defenderAI();
   $('setup').hidden = true;
@@ -197,16 +282,16 @@ function frame(now) {
   raf = requestAnimationFrame(frame);
   const dt = Math.min(0.25, (now - lastT) / 1000);
   lastT = now;
-  if (!B.outcome) {
+  if (!B.outcome && !(replay && B.tickN >= replay.endTick)) {
     acc += dt * speed;
     let n = 0;
-    while (acc >= TICK && n++ < 20) { view.snapshot(); B.step(); acc -= TICK; }
-    if (B.outcome) showEnd();
+    while (acc >= TICK && n++ < 20 && !(replay && B.tickN >= replay.endTick)) { view.snapshot(); B.step(); acc -= TICK; }
+    if (B.outcome && !replay) showEnd();
   }
   if (followG) { const g = B.groups[view.selected]; if (g && B.members(g).length) { const c = B.groupCentre(g); const W = view.app.renderer.width / view.app.renderer.resolution, Hh = view.app.renderer.height / view.app.renderer.resolution; view.view.x += (W / 2 - c.x * 24 * view.view.s - view.view.x) * 0.08; view.view.y += (Hh / 2 - c.y * 24 * view.view.s - view.view.y) * 0.08; view.apply(); } }
   view.render(Math.min(1, acc / TICK), now / 1000);
   uiT -= dt;
-  if (uiT <= 0) { uiT = 0.2; renderTop(); renderGroups(); renderInspect(); renderLog(); updateMarks(); }
+  if (uiT <= 0) { uiT = 0.2; renderTop(); renderGroups(); renderInspect(); renderLog(); if (!replay) updateMarks(); else { $('rSeek').value = B.tickN; $('rTime').textContent = `${fmt(B.t)} / ${fmt(replay.endTick * TICK)}`; } }
   else placeMarks();
 }
 
@@ -343,12 +428,50 @@ function showEnd() {
   const sub = o === 'captured' ? 'The attackers hold the command room: the planet is captured.' : o === 'repelled' ? 'No attackers are left inside the HQ. The invasion falls back to the planetside battle.' : 'Defender reinforcements arrive: the invasion fails.';
   const r = B.result();
   const lost = (side) => B.units.filter((u) => u.side === side && u.kind === 'soldier' && !u.alive).length;
-  $('endBox').innerHTML = `<h2 style="color:${win ? 'var(--side)' : 'var(--w)'}">${win ? 'Victory' : 'Defeat'}: ${esc(title)}</h2><p class="mute">${esc(sub)}</p><p>Time ${fmt(r.elapsed)} · attackers lost ${lost('att')}, retreated ${r.retreated.length} · defenders lost ${lost('def')} · rooms discovered ${r.discoveredRooms}</p><div class="row"><button class="btn go" id="again">Rematch (same setup)</button><button class="btn" id="back">Back to setup</button><button class="btn" id="look">Look at the map</button></div>`;
+  $('endBox').innerHTML = `<h2 style="color:${win ? 'var(--side)' : 'var(--w)'}">${win ? 'Victory' : 'Defeat'}: ${esc(title)}</h2><p class="mute">${esc(sub)}</p><p>Time ${fmt(r.elapsed)} · attackers lost ${lost('att')}, retreated ${r.retreated.length} · defenders lost ${lost('def')} · rooms discovered ${r.discoveredRooms}</p><div class="row"><button class="btn go" id="replay">Watch replay</button><button class="btn" id="again">Rematch (same setup)</button><button class="btn" id="back">Back to setup</button><button class="btn" id="look">Look at the map</button></div>`;
   $('end').style.display = 'flex';
   $('again').onclick = () => rematch();
+  $('replay').onclick = () => startReplay();
   $('back').onclick = () => $('quit').click();
   $('look').onclick = () => ($('end').style.display = 'none');
 }
+/* ---------- replay (v1.5): the battle is deterministic, so the order log replays it exactly ---------- */
+function startReplay() {
+  finalB = B;
+  replay = { log: B.orderLog.slice(), endTick: B.tickN };
+  $('end').style.display = 'none';
+  $('battle').classList.add('replaying');
+  $('rbar').hidden = false;
+  $('rSeek').max = replay.endTick;
+  seekReplay(0);
+  setSpeed(1);
+}
+function seekReplay(tick) {
+  if (!B.replay || tick < B.tickN) {
+    B = new Battle(curSetup);
+    B.replay = replay.log;
+    for (const g of B.groups) { const f = finalB.groups[g.id]; if (f) g.color = f.color; }
+  }
+  while (B.tickN < tick && !B.outcome) B.step();
+  view.setBattle(B);
+  view.reveal = $('rAll').checked;
+  marksSig = ''; groupsSig = ''; logN = -1;
+  $('marks').innerHTML = '';
+  renderGroups(true);
+}
+$('rSeek').addEventListener('input', (e) => seekReplay(+e.target.value));
+$('rAll').addEventListener('change', (e) => { view.reveal = e.target.checked; view.setBattle(B); });
+$('rExit').onclick = () => {
+  replay = null;
+  B = finalB;
+  view.setBattle(B);
+  view.reveal = false;
+  $('battle').classList.remove('replaying');
+  $('rbar').hidden = true;
+  marksSig = ''; groupsSig = ''; logN = -1;
+  renderGroups(true);
+  showEnd();
+};
 function rematch() {
   Object.assign(S, { side: lastSetup.side, hqSrc: lastSetup.hqSrc, json: lastSetup.json, hqSeed: lastSetup.hqSeed, bSeed: lastSetup.bSeed, pace: lastSetup.pace });
   roster = JSON.parse(lastSetup.roster);

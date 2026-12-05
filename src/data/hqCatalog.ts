@@ -19,7 +19,7 @@ export const dx = (d: number): number => DX[d & 3]!;
 export const dy = (d: number): number => DY[d & 3]!;
 
 /**
- * Builder rules. v2 (D98, fewer but bigger rooms): 14 blocks instead of 24, so the depth rules shrink with
+ * Builder rules. v2 (D97, fewer but bigger rooms): 14 blocks instead of 24 (one is always a barracks, D99), so the depth rules shrink with
  * them (proposal): command room ≥3 doors from every entry (AI prefers 4), ≥3 rooms between the entries,
  * gates ≥22 cells apart, plot 76 × 56.
  */
@@ -165,6 +165,8 @@ export const FX_META = {
   cmdtable: { n: 'Command table', cover: 'soft' },
   lights: { n: 'Flood lights', wall: true },
   rubble: { n: 'Rubble', cover: 'soft' },
+  pillar: { n: 'Pillar', cover: 'hard', sight: true },
+  barrier: { n: 'Low wall', cover: 'hard' },
 } as const satisfies Record<string, FixtureMeta>;
 export type FxKey = keyof typeof FX_META;
 export const fxMeta = (k: FxKey): FixtureMeta => FX_META[k];
@@ -211,10 +213,7 @@ export const FN: Record<string, BlockFn> = {
     sh: ['rect'],
     pp: (r) => ({ w: 8, h: 5 }),
     g: 4,
-    fx: [
-      ['gate', 1, 'gate'],
-      ['sandbag', 1],
-    ],
+    fx: [['sandbag', 2], ['crate', (n) => A(n / 14)]],
     act: ['D: Close gate (attackers must breach; needs power).', 'A: Breach gate (needs a breaching tool).'],
   },
   hangar: {
@@ -224,10 +223,7 @@ export const FN: Record<string, BlockFn> = {
     sh: ['rect'],
     pp: (r) => ({ w: 10, h: 7 }),
     g: 6,
-    fx: [
-      ['vehicle', 2],
-      ['drum', 2],
-    ],
+    fx: [['vehicle', 2], ['drum', 2], ['crate', (n) => A(n / 14)]],
     act: ['D: Lower shutter (units entering are slowed for 30 s).', 'Both: Detonate fuel drums (blast and fire zone, once).'],
   },
   shaft: {
@@ -237,7 +233,7 @@ export const FN: Record<string, BlockFn> = {
     sh: ['rect'],
     pp: (r) => ({ w: 3, h: ri(r, 6, 7) }),
     g: 3,
-    fx: [['vent', 1]],
+    fx: [['crate', 1]],
     act: ['D: Weld shut (closed until cut open).', 'A: Cut open (needs a breaching tool). Small groups only.'],
   },
   // core
@@ -247,12 +243,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Core',
     sh: ['rect', 'cross'],
     pp: (r, k) => (k === 'cross' ? { w: 10, h: 10, t: 4 } : { w: ri(r, 9, 10), h: 8 }),
-    fx: [
-      ['antiwarp', 1, 'center'],
-      ['cmdtable', 1],
-      ['console', 2],
-      ['turret', 1],
-    ],
+    fx: [['antiwarp', 1, 'center'], ['cmdtable', 1], ['pillar', (n) => A(n / 18)], ['sandbag', 2], ['turret', 1]],
     act: [
       'A: Seize (hold 60 s to capture the planet).',
       'D: Lockdown protocol (every Sealed door locks for 30 s; needs security).',
@@ -266,10 +257,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Network',
     sz: 'M',
     sh: ['rect', 'L'],
-    fx: [
-      ['generator', 1],
-      ['breaker', 1],
-    ],
+    fx: [['generator', 1], ['pillar', (n) => A(n / 20)], ['crate', (n) => A(n / 16)]],
     act: [
       'A: Sabotage (whole-HQ blackout until restarted).',
       'A: Overload (generator destroyed in a blast; needs a Workshop repair).',
@@ -283,11 +271,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Network',
     sz: 'S',
     sh: ['rect'],
-    fx: [
-      ['monitors', 1],
-      ['console', 1],
-      ['camera', 1],
-    ],
+    fx: [['desk', 2], ['server', 1], ['camera', 1]],
     act: [
       'D: Camera sweep (reveal one chosen room for 20 s).',
       'D: Remote lock (seal any one door for 30 s).',
@@ -301,10 +285,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Network',
     sz: 'M',
     sh: ['rect', 'U'],
-    fx: [
-      ['scrubber', 2],
-      ['valve', 1],
-    ],
+    fx: [['scrubber', 2], ['pillar', (n) => A(n / 20)], ['crate', (n) => A(n / 18)]],
     act: ['D: Flood vents (gas into a chosen vented room).', 'Both: Purge air (clears all gas).', 'A: Cut air (no gas actions for anyone).'],
   },
   // corridors and connectors
@@ -315,10 +296,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sh: ['straight'],
     pp: (r) => ({ w: ri(r, 12, 15), h: 3 }),
-    fx: [
-      ['turret', 1, 'end'],
-      ['lights', 2],
-    ],
+    fx: [['turret', 1, 'end']],
     act: ['D: Floodlights (attackers in the corridor shoot worse).', 'A: Shoot out the lights (corridor turns Dark).'],
   },
   checkpoint: {
@@ -327,12 +305,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sh: ['rect'],
     pp: (r) => ({ w: ri(r, 6, 7), h: ri(r, 6, 7) }),
-    fx: [
-      ['scanner', 1],
-      ['turret', 2],
-      ['camera', 1],
-      ['gate', 1],
-    ],
+    fx: [['turret', 2], ['camera', 1], ['sandbag', 2], ['barrier', 1]],
     act: [
       'Passive: reveals stealth; turrets fire on attackers.',
       'D: Lockdown (gate shut 20 s).',
@@ -346,7 +319,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sh: ['rect'],
     pp: () => ({ w: 4, h: 5 }),
-    fx: [['blastdoor', 2]],
+    fx: [['barrier', 1]],
     act: ['D: Seal (shut until breached or power is cut).', 'A: Breach (slow; needs a breaching tool).'],
   },
   atrium: {
@@ -355,7 +328,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'L',
     sh: ['rect', 'L', 'cross'],
-    fx: [['planter', (n) => A(n / 12)]],
+    fx: [['planter', (n) => A(n / 10)], ['pillar', (n) => A(n / 24)]],
     act: ['Both: Topple planters (planters become hard cover).'],
   },
   // defensive rooms
@@ -365,10 +338,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sz: 'S',
     sh: ['rect'],
-    fx: [
-      ['sandbag', 2],
-      ['weaprack', 1],
-    ],
+    fx: [['sandbag', 3], ['crate', 1]],
     act: ['D: Overwatch (the group here fires first at anyone coming through the door).', 'D: Resupply.'],
   },
   gallery: {
@@ -377,10 +347,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sz: 'L',
     sh: ['rect', 'bar'],
-    fx: [
-      ['walkway', (n) => A(n / 12)],
-      ['stair', 1],
-    ],
+    fx: [['pillar', (n) => A(n / 14)], ['crate', (n) => A(n / 14)], ['barrier', 1]],
     act: ['Passive: units on the walkway see and shoot further.', 'D: Raise the stair (walkway unreachable from the floor for 30 s).'],
   },
   traphall: {
@@ -389,7 +356,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sz: 'M',
     sh: ['rect', 'L', 'bar'],
-    fx: [['vent', 3]],
+    fx: [['crate', (n) => A(n / 12)], ['pillar', 2]],
     often: 'trapped',
     act: ['D: Vent gas (hazard zone).', 'D: Arm mines (if Trapped).', 'A: Sweep for mines (reveals and disarms; needs a scanner).'],
   },
@@ -399,10 +366,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Defensive',
     sz: 'S',
     sh: ['rect'],
-    fx: [
-      ['medcab', 1],
-      ['sandbag', 1],
-    ],
+    fx: [['sandbag', 2], ['crate', 1]],
     force: ['reinforced'],
     act: ['D: Hole up (door seals for 30 s; the group inside recovers slowly).'],
   },
@@ -413,10 +377,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'L',
     sh: ['rect', 'L', 'T'],
-    fx: [
-      ['table', (n) => A(n / 9)],
-      ['counter', 1],
-    ],
+    fx: [['table', (n) => A(n / 7)], ['counter', 1]],
     act: ['Both: Flip tables (tables become hard cover).', 'Both: Barricade a door with tables (blocks it until destroyed; uses tables).'],
   },
   washroom: {
@@ -425,10 +386,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'S',
     sh: ['rect'],
-    fx: [
-      ['stall', 1],
-      ['medshelf', 1],
-    ],
+    fx: [['stall', 2], ['barrier', 1]],
     act: ['Both: Patch up (heals a group; 3 uses).'],
   },
   kitchen: {
@@ -437,11 +395,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'M',
     sh: ['rect', 'L'],
-    fx: [
-      ['stove', 2],
-      ['gasline', 1],
-      ['counter', 1],
-    ],
+    fx: [['stove', 2], ['counter', 2], ['crate', (n) => A(n / 16)]],
     act: ['Both: Rupture gas line (fire zone).', 'D: Rig the stoves (fire trap that triggers when attackers enter).'],
   },
   medbay: {
@@ -450,10 +404,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'M',
     sh: ['rect', 'T'],
-    fx: [
-      ['bed', 3],
-      ['medcab', 1],
-    ],
+    fx: [['bed', (n) => A(n / 8)], ['barrier', 1]],
     act: ['Both: Treat (strong heal, long channel).', 'D: Revive (brings back one downed defender, once).', 'A: Raid supplies (empties the med stock).'],
   },
   barracks: {
@@ -462,10 +413,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'M',
     sh: ['rect', 'L', 'U'],
-    fx: [
-      ['bunk', 3],
-      ['locker', 1],
-    ],
+    fx: [['bunk', (n) => A(n / 7)], ['crate', 1]],
     act: ['D: Muster (groups that start here deploy faster).', 'Both: Resupply.'],
   },
   storage: {
@@ -474,10 +422,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'M',
     sh: ['rect', 'L', 'U', 'bar'],
-    fx: [
-      ['crate', (n) => A(n / 6)],
-      ['shelving', 2],
-    ],
+    fx: [['crate', (n) => A(n / 5)], ['shelving', 2]],
     act: ['Both: Shove crates (new hard cover, or block a door).', 'A: Scavenge (one ammo refill).'],
   },
   armory: {
@@ -486,10 +431,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'S',
     sh: ['rect'],
-    fx: [
-      ['weaprack', 1],
-      ['ammo', 2],
-    ],
+    fx: [['ammo', (n) => A(n / 6)], ['crate', 1]],
     act: ['Both: Resupply.', 'Both: Issue special rounds (group switches damage type; limited stock).', 'A: Blow the armory (destroys the remaining stock in a blast).'],
   },
   workshop: {
@@ -498,10 +440,7 @@ export const FN: Record<string, BlockFn> = {
     cat: 'Utility',
     sz: 'M',
     sh: ['rect', 'L'],
-    fx: [
-      ['bench', 2],
-      ['toolwall', 1],
-    ],
+    fx: [['bench', 2], ['crate', (n) => A(n / 10)]],
     act: ['D: Repair (turret, blast door or network source nearby).', 'D: Build barricade (blocks one door until destroyed).'],
   },
 };

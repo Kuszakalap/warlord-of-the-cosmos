@@ -10,6 +10,7 @@
 import { rng, type Rng } from '@/shared/rng';
 import {
   BODIES,
+  COVER,
   DMG_INFO,
   FORMS,
   dps as formDps,
@@ -29,7 +30,7 @@ import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '1.4';
+export const SIM_VERSION = '1.5';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -195,6 +196,15 @@ export interface Group {
   /** Room actions: done automatically when needed, or only when ordered (D93). */
   acts: 'auto' | 'manual';
 }
+export interface OrderLogEntry {
+  /** Step number (Battle.tickN) at which the order was given. */
+  n: number;
+  gid: number;
+  o: Order;
+  queue: boolean;
+  /** When it takes effect (1 s reaction). */
+  at: number;
+}
 export interface ShotFx {
   x0: number;
   y0: number;
@@ -255,6 +265,14 @@ export class Battle {
   lastKnown: Record<Side, Map<number, { x: number; y: number; t: number }>> = { att: new Map(), def: new Map() };
   alarms: { room: number; t: number }[] = [];
   patchUses = new Map<number, number>();
+  /** Every order given, by anyone, for deterministic replays (v1.5). */
+  orderLog: OrderLogEntry[] = [];
+  /** When set, the battle replays these orders instead of running AI hooks. */
+  replay: OrderLogEntry[] | null = null;
+  /** Steps completed. */
+  tickN = 0;
+  /** Recent damage dealt, for floating numbers (v1.5): amount after armour and shields. */
+  hits: { x: number; y: number; a: number; type: DmgType; t: number; side: Side; target: number }[] = [];
   /** AI hooks called every tick for AI-controlled sides. */
   ai: Partial<Record<Side, (b: Battle) => void>> = {};
   private visT = 0;
@@ -314,7 +332,9 @@ export class Battle {
         g.room = entry;
         cells = this.spreadFrom(M.rooms[entry]!.gateOut, (i) => M.room[i] === -1 && M.exterior[i] === 1, taken, 'att');
       } else {
-        const start = gs.start >= 0 ? gs.start : this.defaultDefRoom(gi);
+        // defenders deploy only in barracks (D99); fallback for layouts without one: the command room
+        const barracks = M.rooms.filter((r) => r.fn === 'barracks').map((r) => r.idx);
+        const start = barracks.includes(gs.start) ? gs.start : (barracks[gi % Math.max(1, barracks.length)] ?? M.coreRoom);
         g.room = start;
         cells = this.spreadFrom(M.freeCells(start), (i) => M.room[i] !== -1, taken, 'def');
       }
@@ -527,6 +547,13 @@ export class Battle {
   /* ---------- orders (spec/04 §4.10–4.14) ---------- */
   /** Give a group an order. `queue` adds it after the current one (max 3, D77). Takes effect after 1 s (D81). */
   issue(gid: number, o: Order, queue = false): void {
+    if (this.replay) return;
+    const g = this.groups[gid];
+    if (!g || !this.members(g).length) return;
+    this.orderLog.push({ n: this.tickN, gid, o: JSON.parse(JSON.stringify(o)) as Order, queue, at: this.t + REACTION });
+    this.applyOrder(gid, o, queue, this.t + REACTION);
+  }
+  private applyOrder(gid: number, o: Order, queue: boolean, at: number): void {
     const g = this.groups[gid];
     if (!g || !this.members(g).length) return;
     if (queue && (g.order || g.pending)) {
@@ -534,7 +561,7 @@ export class Battle {
       return;
     }
     g.queue = [];
-    g.pending = { order: o, at: this.t + REACTION };
+    g.pending = { order: o, at };
   }
   private startOrder(g: Group, o: Order): void {
     g.order = o;
@@ -636,7 +663,9 @@ export class Battle {
     if (this.outcome) return;
     const dt = TICK;
     this.t += dt;
-    for (const side of ['att', 'def'] as Side[]) this.ai[side]?.(this);
+    if (this.replay) {
+      for (const e of this.replay) if (e.n === this.tickN) this.applyOrder(e.gid, e.o, e.queue, e.at);
+    } else for (const side of ['att', 'def'] as Side[]) this.ai[side]?.(this);
     this.visT -= dt;
     if (this.visT <= 0) {
       this.visT = 0.2;
@@ -649,6 +678,8 @@ export class Battle {
     if (this.hackT > 0) this.hackT -= dt;
     this.alarms = this.alarms.filter((a) => this.t - a.t < 4);
     this.captureTick(dt);
+    this.hits = this.hits.filter((h) => this.t - h.t < 1);
+    this.tickN++;
   }
 
   /* ---------- vision, discovery, comms (D46–D49, D83) ---------- */
@@ -1506,13 +1537,13 @@ export class Battle {
     u.moving = true;
     u.waitT = 0;
   }
-  /** Breaching time (D92): anyone 14 s, breaching tool 5 s (and it destroys the door); sealed or blast doors ×2, Reinforced ×2. */
+  /** Breaching time (D92): anyone 10 s, breaching tool 4 s (and it destroys the door); sealed or blast doors ×2, Reinforced ×2. */
   breachTime(u: Unit, door: number): number {
     const M = this.map;
     const D = M.doors[door]!;
     const rooms = [D.a, D.b].filter((r) => r >= 0).map((r) => M.rooms[r]!);
     const tool = toolOf(u.lo) === 'breacher';
-    let t = tool ? 5 : 14;
+    let t = tool ? 4 : 10;
     if (D.state === 'sealed' || rooms.some((r) => r.fn === 'vestibule')) t *= 2;
     if (rooms.some((r) => r.mods.includes('reinforced'))) t *= 2;
     return t / (BODIES[u.lo.body].toolSpeed ?? 1);
@@ -1604,8 +1635,8 @@ export class Battle {
     // home advantage (v1.4, proposal): defenders settled in a room for 4 s aim 25 % better
     if (u.side === 'def' && u.kind === 'soldier' && u.stillT > 4) p = Math.min(1, p * 1.25);
     const cov = F.lob ? 0 : M.coverAgainst(u.x, u.y, tg.x, tg.y);
-    if (cov === 2) p *= 0.5;
-    else if (cov === 1 && type !== 'kinetic') p *= 0.7;
+    if (cov === 2) p *= COVER.hard;
+    else if (cov === 1 && type !== 'kinetic') p *= COVER.soft;
     // riot shield: blocks 80 % of frontal shots
     if (tg.kind === 'soldier' && tg.lo.L.kind === 'tool' && tg.lo.L.k === 'shield') {
       const a = Math.atan2(u.y - tg.y, u.x - tg.x);
@@ -1680,6 +1711,7 @@ export class Battle {
       a -= toShield / (type === 'ion' ? 2 : 1);
     }
     e.hp -= a;
+    if (src && !dot) this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * (e.kind === 'soldier' ? thru(e.lo.armour, type) : 1), type, t: this.t, side: src.side, target: e.id });
     if (!dot && type === 'plasma') {
       e.burnT = 3;
       e.burnDps = Math.max(e.burnDps * (e.burnT > 0 ? 1 : 0), amount * ((DMG_INFO.plasma.burn ?? 0) / DMG_INFO.plasma.raw));

@@ -47,6 +47,10 @@ export class BattleView {
   hoverRoom = -1;
   glow = true;
   names = true;
+  /** Replays: show everything, ignoring fog of war. */
+  reveal = false;
+  private dmgL = new Container();
+  private dmgPool: Text[] = [];
   /** Group colours (#rrggbb) by group id; UI only. */
   groupColour(gid: number): number {
     const c = this.b.groups[gid]?.color ?? '#ffffff';
@@ -54,7 +58,7 @@ export class BattleView {
   }
 
   constructor(
-    readonly b: Battle,
+    public b: Battle,
     readonly side: Side,
   ) {}
 
@@ -71,7 +75,7 @@ export class BattleView {
     this.unitGlowL.filters = [ublur];
     this.unitGlowL.blendMode = 'add';
     this.unitGlowL.alpha = 0.9;
-    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.fxG);
+    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.fxG, this.dmgL);
     this.fitHQ();
   }
 
@@ -114,13 +118,22 @@ export class BattleView {
     return { x: (sx - this.view.x) / this.view.s / CELL, y: (sy - this.view.y) / this.view.s / CELL };
   }
 
+  /** Swap in another battle on the same HQ (replay seeking). */
+  setBattle(b: Battle): void {
+    this.b = b;
+    for (const l of [this.unitL, this.unitGlowL]) l.removeChildren().forEach((o) => o.destroy());
+    this.unitGfx.clear();
+    this.unitGlow.clear();
+    this.prev.clear();
+    this.version = '';
+  }
   /** Call right before each simulation step, for smooth movement between ticks. */
   snapshot(): void {
     for (const u of this.b.units) this.prev.set(u.id, { x: u.x, y: u.y });
   }
 
   private roomVisible(r: number): 'full' | 'shape' | 'none' {
-    if (this.side === 'def') return 'full';
+    if (this.side === 'def' || this.reveal) return 'full';
     if (this.b.discovered[r]) return 'full';
     return this.b.knownShape[r] ? 'shape' : 'none';
   }
@@ -133,7 +146,7 @@ export class BattleView {
       b.power ? 1 : 0,
       M.doors.map((d) => d.state.charAt(0) + (d.ajar ? 1 : 0)).join(''),
       M.fixtures.map((f) => (f.toppled ? 't' : f.destroyed ? 'd' : '.')).join(''),
-      this.side === 'att' ? [...b.discovered].join('') + [...b.knownShape].join('') : '',
+      this.side === 'att' && !this.reveal ? [...b.discovered].join('') + [...b.knownShape].join('') : '',
       this.names ? 1 : 0,
       this.glow ? 1 : 0,
     ].join('|');
@@ -303,7 +316,7 @@ export class BattleView {
     // units
     const live = new Set<number>();
     for (const u of b.units) {
-      const show = u.alive && !u.retreated && (u.side === this.side || b.seen[this.side].has(u.id));
+      const show = u.alive && !u.retreated && (this.reveal || u.side === this.side || b.seen[this.side].has(u.id));
       let g = this.unitGfx.get(u.id);
       let gl = this.unitGlow.get(u.id);
       if (!show) {
@@ -456,5 +469,36 @@ export class BattleView {
       f.moveTo(s.x0 * CELL, s.y0 * CELL).lineTo(s.x1 * CELL, s.y1 * CELL).stroke({ width: s.splash ? 1.6 : 1, color: DMG_COL[s.type] ?? 0xffffff, alpha: 0.75 * a });
       if (s.splash) f.circle(s.x1 * CELL, s.y1 * CELL, CELL * (0.4 + s.splash * 0.5) * (0.6 + age)).stroke({ width: 1.5, color: DMG_COL.explosive!, alpha: 0.8 * a });
     }
+    // floating damage numbers (v1.5), coloured by damage type
+    let k = 0;
+    for (let i = b.hits.length - 1; i >= 0 && k < 80; i--) {
+      const h = b.hits[i]!;
+      const tu = b.units[h.target];
+      if (!tu || !(this.reveal || tu.side === this.side || b.seen[this.side].has(tu.id) || !tu.alive)) continue;
+      const age = (b.t - h.t) / 0.9;
+      if (age >= 1) continue;
+      let txt = this.dmgPool[k];
+      if (!txt) {
+        txt = new Text({ text: '', style: { fontFamily: 'Inter, sans-serif', fontSize: 11, fontWeight: '700', fill: 0xffffff, stroke: { color: 0x000000, width: 3 } } });
+        txt.anchor.set(0.5, 1);
+        txt.resolution = 2;
+        this.dmgPool.push(txt);
+        this.dmgL.addChild(txt);
+      }
+      const v = h.a >= 9.5 ? String(Math.round(h.a)) : h.a.toFixed(1);
+      if (txt.text !== v) txt.text = v;
+      const fill = DMG_COL[h.type] ?? 0xffffff;
+      if ((txt as Text & { _f?: number })._f !== fill) {
+        txt.style.fill = fill;
+        (txt as Text & { _f?: number })._f = fill;
+      }
+      const jitter = ((h.t * 997) % 1) - 0.5;
+      txt.position.set(h.x * CELL + jitter * 12, h.y * CELL - CELL * 0.45 - age * 16);
+      txt.alpha = 1 - age * age;
+      txt.scale.set(1 / Math.max(0.7, Math.min(2, this.view.s)) * 1.2);
+      txt.visible = true;
+      k++;
+    }
+    for (; k < this.dmgPool.length; k++) this.dmgPool[k]!.visible = false;
   }
 }

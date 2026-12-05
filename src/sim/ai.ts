@@ -56,8 +56,9 @@ export function attackerAI(): (b: Battle) => void {
 }
 
 export function defenderAI(): (b: Battle) => void {
-  let next = 1;
+  let next = 0.2;
   let sealed = false;
+  let deployed = false;
   let restartBy = -1;
   return (b) => {
     if (b.t < next) return;
@@ -65,6 +66,15 @@ export function defenderAI(): (b: Battle) => void {
     const M = b.map;
     const gs = b.groups.filter((g) => g.side === 'def' && b.members(g).length);
     if (!gs.length) return;
+    // first: leave the barracks for the defensive positions (defenders deploy only in barracks, D99)
+    if (!deployed) {
+      deployed = true;
+      gs.forEach((g, gi) => {
+        const r = b.defaultDefRoom(gi);
+        if (r !== b.groupRoom(g)) b.issue(g.id, { kind: 'move', room: r });
+      });
+      return;
+    }
     // seal the blast vestibule early
     if (!sealed) {
       sealed = true;

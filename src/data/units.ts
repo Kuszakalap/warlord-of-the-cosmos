@@ -192,7 +192,7 @@ export type RearKey = keyof typeof REAR;
 export const MODS = { stealth: { n: 'Stealth field', note: 'Only seen within 3 cells unless by scanner or checkpoint; firing reveals the unit for 2 s.' } } as const;
 
 /** Hit-chance multipliers when the target is behind cover. */
-export const COVER = { hard: 0.5, soft: 0.7 } as const;
+export const COVER = { hard: 0.3, soft: 0.55 } as const; // v1.5: stronger cover (user 2026-12-05); was 0.5 / 0.7
 
 export type Hand = { kind: 'form'; k: FormKey; dmg: DmgType } | { kind: 'tool'; k: ToolKey } | { kind: 'both' };
 /** A unit type's loadout (D84: every unit of a type is identical). */

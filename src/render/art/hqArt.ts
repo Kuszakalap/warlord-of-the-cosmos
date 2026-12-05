@@ -247,6 +247,14 @@ export const FX_ART: Record<FxKey, (c: Canvas) => void> = {
     c.circ(0, 3, 1.2, { fill: 0.6 });
     for (const a of [-2.2, -1.57, -0.9]) c.line(Math.cos(a) * 2, 3 + Math.sin(a) * 2, Math.cos(a) * 3.8, 3 + Math.sin(a) * 3.8, { w: 0.7 });
   },
+  pillar: (c) => {
+    c.rect(0, 0, 7, 7, { fill: 0.4, w: 1.4 });
+    c.line(-3.5, -3.5, 3.5, 3.5, { w: 0.6, dim: 1 });
+  },
+  barrier: (c) => {
+    c.rect(0, 0, 9.6, 3.4, { fill: 0.35, w: 1.3 });
+    for (const x of [-2.4, 0, 2.4]) c.line(x, -1.7, x, 1.7, { w: 0.6, dim: 1 });
+  },
   rubble: (c) => {
     c.poly(
       [

@@ -6,7 +6,9 @@ import { mk, canvasPath } from '@/shared/draw';
 import { drawSoldier } from '@/render/art/soldierArt';
 import { drawBlock } from '@/render/art/hqArt';
 import { BattleMap } from '@/sim/map';
-import { Battle, TICK, ORDER_NAME, ACTIONS, other } from '@/sim/battle';
+import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION } from '@/sim/battle';
+import { MAX_UNITS } from '@/sim/roster';
+const APP_VERSION = '1.4';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
@@ -567,6 +569,12 @@ function bindTokens() {
   host.addEventListener('pointercancel', end);
 }
 
+// version stamp: app and simulation must match (a stale cache or local checkout can mix them)
+{
+  const ok = SIM_VERSION === APP_VERSION && MAX_UNITS === 15;
+  const p = document.querySelector('#setup header p');
+  p.insertAdjacentHTML('beforeend', ` <span class="${ok ? 'mute' : 'warn'}" style="white-space:nowrap">Build ${APP_VERSION} · sim ${SIM_VERSION ?? 'old'}${ok ? '' : ' · out of date: some files are from an older version. Reload without cache, or pull the branch and restart the dev server.'}</span>`);
+}
 setSide('att');
 window.__battle = () => B;
 window.__view = () => view;

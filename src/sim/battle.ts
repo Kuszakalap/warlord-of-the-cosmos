@@ -28,6 +28,8 @@ import { AUTO, BANDS, PRESETS, autoFallback, autoPlan, bandOf, roleOf, type Plan
 import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
+/** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
+export const SIM_VERSION = '1.4';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14

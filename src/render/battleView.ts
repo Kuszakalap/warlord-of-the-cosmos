@@ -1,0 +1,389 @@
+/**
+ * PixiJS view of an HQ battle. Reads the simulation, never changes it.
+ * Fog of war follows the viewing side (D46, D47); enemies show only when seen (D48),
+ * with last known positions, comms blips (D83) and alarms.
+ */
+import { Application, BlurFilter, Container, Graphics, GraphicsContext, Text } from 'pixi.js';
+import { mk, MOD_COLOUR } from '@/shared/draw';
+import { pixiPath } from '@/shared/draw/pixi';
+import { K, dx, dy } from '@/data/hq';
+import { FX_ART, drawBlock, drawDoor, drawToppled, CELL } from './art/hqArt';
+import { drawSoldier } from './art/soldierArt';
+import { MARGIN } from '@/sim/map';
+import type { Battle, Unit } from '@/sim/battle';
+import type { Side } from '@/sim/roster';
+
+export const SIDE_COL: Record<Side, number> = { att: 0xff6b57, def: 0x3fe0b0 };
+const DMG_COL: Record<string, number> = { kinetic: 0xeaf6ff, laser: 0x9fe8ff, plasma: 0xffb36b, ion: 0xb9a5ff, explosive: 0xffe08a };
+
+export interface ViewState {
+  x: number;
+  y: number;
+  s: number;
+}
+
+export class BattleView {
+  app!: Application;
+  world = new Container();
+  private staticL = new Container();
+  private glowL = new Container();
+  private unitL = new Container();
+  private over = new Graphics();
+  private fxG = new Graphics();
+  private labelL = new Container();
+  private unitGfx = new Map<number, Graphics>();
+  private ctxCache = new Map<string, GraphicsContext>();
+  private version = '';
+  view: ViewState = { x: 0, y: 0, s: 2 };
+  prev = new Map<number, { x: number; y: number }>();
+  /** Selected group id (player's), hovered room. */
+  selected = -1;
+  hoverRoom = -1;
+  glow = true;
+  names = true;
+
+  constructor(
+    readonly b: Battle,
+    readonly side: Side,
+  ) {}
+
+  async init(el: HTMLElement): Promise<void> {
+    this.app = new Application();
+    await this.app.init({ resizeTo: el, backgroundAlpha: 0, antialias: true, resolution: Math.min(2, window.devicePixelRatio || 1), autoDensity: true });
+    el.prepend(this.app.canvas);
+    this.app.stage.addChild(this.world);
+    const blur = new BlurFilter({ strength: 5, quality: 2 });
+    this.glowL.filters = [blur];
+    this.glowL.blendMode = 'add';
+    this.glowL.alpha = 0.6;
+    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitL, this.over, this.fxG);
+    this.fitHQ();
+  }
+
+  fitHQ(): void {
+    const M = this.b.map;
+    let x0 = 1e9;
+    let y0 = 1e9;
+    let x1 = -1e9;
+    let y1 = -1e9;
+    for (const r of M.rooms)
+      for (const c of r.cells) {
+        x0 = Math.min(x0, M.cx(c));
+        y0 = Math.min(y0, M.cy(c));
+        x1 = Math.max(x1, M.cx(c));
+        y1 = Math.max(y1, M.cy(c));
+      }
+    const W = this.app.renderer.width / this.app.renderer.resolution;
+    const H = this.app.renderer.height / this.app.renderer.resolution;
+    const s = Math.max(0.6, Math.min(2, Math.min(W / ((x1 - x0 + 8) * CELL), H / ((y1 - y0 + 8) * CELL))));
+    this.view.s = s;
+    this.view.x = W / 2 - ((x0 + x1) / 2) * CELL * s;
+    this.view.y = H / 2 - ((y0 + y1) / 2) * CELL * s;
+    this.apply();
+  }
+  /** Centre on a point (cell units) at the battle zoom (~2× the builder, spec/03 §4.11). */
+  focus(x: number, y: number, s = 2): void {
+    const W = this.app.renderer.width / this.app.renderer.resolution;
+    const H = this.app.renderer.height / this.app.renderer.resolution;
+    this.view.s = s;
+    this.view.x = W / 2 - x * CELL * s;
+    this.view.y = H / 2 - y * CELL * s;
+    this.apply();
+  }
+  apply(): void {
+    this.world.position.set(this.view.x, this.view.y);
+    this.world.scale.set(this.view.s);
+  }
+  /** Screen → cell coordinates. */
+  toCell(sx: number, sy: number): { x: number; y: number } {
+    return { x: (sx - this.view.x) / this.view.s / CELL, y: (sy - this.view.y) / this.view.s / CELL };
+  }
+
+  /** Call right before each simulation step, for smooth movement between ticks. */
+  snapshot(): void {
+    for (const u of this.b.units) this.prev.set(u.id, { x: u.x, y: u.y });
+  }
+
+  private roomVisible(r: number): 'full' | 'shape' | 'none' {
+    if (this.side === 'def') return 'full';
+    if (this.b.discovered[r]) return 'full';
+    return this.b.knownShape[r] ? 'shape' : 'none';
+  }
+
+  /** Redraws the HQ when doors, fixtures, power or discovery change. */
+  private drawStatic(): void {
+    const b = this.b;
+    const M = b.map;
+    const ver = [
+      b.power ? 1 : 0,
+      M.doors.map((d) => d.state[0]).join(''),
+      M.fixtures.map((f) => (f.toppled ? 't' : f.destroyed ? 'd' : '.')).join(''),
+      this.side === 'att' ? [...b.discovered].join('') + [...b.knownShape].join('') : '',
+      this.names ? 1 : 0,
+      this.glow ? 1 : 0,
+    ].join('|');
+    if (ver === this.version) return;
+    this.version = ver;
+    for (const l of [this.staticL, this.glowL, this.labelL]) l.removeChildren().forEach((o) => o.destroy());
+    const col = SIDE_COL.def;
+    // ground
+    const ground = new Graphics();
+    ground.rect(-20 * CELL, -20 * CELL, (M.W + 40) * CELL, (M.H + 40) * CELL).fill({ color: 0x000000, alpha: 0.3 });
+    ground.rect(MARGIN * CELL, MARGIN * CELL, (M.W - 2 * MARGIN) * CELL, (M.H - 2 * MARGIN) * CELL).fill({ color: 0x0a1a20, alpha: 0.8 });
+    for (let i = 0; i <= M.W; i++) ground.moveTo(i * CELL, 0).lineTo(i * CELL, M.H * CELL);
+    for (let i = 0; i <= M.H; i++) ground.moveTo(0, i * CELL).lineTo(M.W * CELL, i * CELL);
+    ground.stroke({ width: 1, color: 0x3fe0b0, alpha: 0.05 });
+    this.staticL.addChild(ground);
+    // door cuts per block
+    const cutBy = new Map<string, Set<string>>();
+    const add = (id: string, k: string) => {
+      let s = cutBy.get(id);
+      if (!s) cutBy.set(id, (s = new Set()));
+      s.add(k);
+    };
+    for (const d of M.doors) {
+      const ra = M.rooms[d.a]!;
+      const rb = M.rooms[d.b]!;
+      d.cellsA.forEach((c, i) => {
+        const x = c % M.W;
+        const y = Math.floor(c / M.W);
+        add(ra.id, K(x - MARGIN, y - MARGIN) + ':' + d.d);
+        const c2 = d.cellsB[i]!;
+        add(rb.id, K((c2 % M.W) - MARGIN, Math.floor(c2 / M.W) - MARGIN) + ':' + ((d.d + 2) % 4));
+      });
+    }
+    const hq = b.map.hq;
+    const ctx = new GraphicsContext();
+    const ghost = new GraphicsContext();
+    const c = mk(pixiPath(ctx), col);
+    const cg = mk(pixiPath(ghost), col, 0.28);
+    const dynFx = new Set(['table', 'planter', 'turret']);
+    for (const r of M.rooms) {
+      const vis = this.roomVisible(r.idx);
+      if (vis === 'none') continue;
+      const pl = hq.placed.get(r.id)!;
+      const blk = hq.byId.get(r.id)!;
+      const hide = new Set<number>();
+      r.fixtures.forEach((fi) => {
+        const f = M.fixtures[fi]!;
+        if (dynFx.has(f.k) || f.destroyed) hide.add(f.fxIdx);
+      });
+      const unp = !b.power;
+      if (vis === 'full') {
+        drawBlock(c, blk, pl.rot, {
+          ox: pl.ox + MARGIN,
+          oy: pl.oy + MARGIN,
+          cut: shift(cutBy.get(r.id) ?? new Set()),
+          skip: (x, y, d) => {
+            const j = M.idx(x + dx(d), y + dy(d));
+            const o = M.room[j]!;
+            return o >= 0 && o > r.idx && this.roomVisible(o) === 'full';
+          },
+          hideFx: hide,
+          unpowered: unp,
+        });
+        for (const fi of r.fixtures) {
+          const f = M.fixtures[fi]!;
+          if (!dynFx.has(f.k) || f.destroyed) continue;
+          c.push(f.x * CELL, f.y * CELL, f.a, CELL / 10.5, CELL / 10.5);
+          const keep = c.alpha;
+          if (unp && f.k === 'turret') c.alpha *= 0.45;
+          if (f.toppled) drawToppled(c);
+          else FX_ART[f.k](c);
+          c.alpha = keep;
+          c.pop();
+        }
+        if (this.names) {
+          const t = new Text({ text: r.name, style: { fontFamily: 'Inter, sans-serif', fontSize: 10, fill: 0xd3e6e8, align: 'center' } });
+          t.anchor.set(0.5, 0.5);
+          t.position.set(r.cx * CELL, r.cy * CELL + 8);
+          t.alpha = 0.55;
+          t.resolution = 3;
+          this.labelL.addChild(t);
+        }
+      } else {
+        drawBlock(cg, { ...blk, fx: [], mods: [], _rot: [] }, pl.rot, { ox: pl.ox + MARGIN, oy: pl.oy + MARGIN, cut: shift(cutBy.get(r.id) ?? new Set()) });
+      }
+    }
+    // doors (only those touching a fully visible room)
+    for (const d of M.doors) {
+      if (this.roomVisible(d.a) !== 'full' && this.roomVisible(d.b) !== 'full') continue;
+      drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: d.state === 'open', opt: false }, CELL, false);
+    }
+    this.staticL.addChild(new Graphics(ghost), new Graphics(ctx));
+    if (this.glow) this.glowL.addChild(new Graphics(ctx));
+    function shift(s: Set<string>): Set<string> {
+      const out = new Set<string>();
+      for (const k of s) {
+        const [xy, d] = k.split(':') as [string, string];
+        const [x, y] = xy.split(',').map(Number) as [number, number];
+        out.add(K(x + MARGIN, y + MARGIN) + ':' + d);
+      }
+      return out;
+    }
+  }
+
+  private soldierCtx(u: Unit): GraphicsContext {
+    const hand = u.weapons[u.wi]?.hand ?? 'R';
+    const key = `${u.side}|${u.typeId}|${hand}|${u.lo.stealth ? 1 : 0}`;
+    let ctx = this.ctxCache.get(key);
+    if (!ctx) {
+      ctx = new GraphicsContext();
+      const sc = CELL / 22;
+      const c = mk(pixiPath(ctx), SIDE_COL[u.side], 1, 1 / Math.max(0.6, sc * 2));
+      c.push(0, 0, 0, sc, sc);
+      drawSoldier(c, u.lo, hand);
+      c.pop();
+      this.ctxCache.set(key, ctx);
+    }
+    return ctx;
+  }
+  private turretCtx(u: Unit): GraphicsContext {
+    const key = `turret|${this.b.power ? 1 : 0}`;
+    let ctx = this.ctxCache.get(key);
+    if (!ctx) {
+      ctx = new GraphicsContext();
+      const c = mk(pixiPath(ctx), SIDE_COL.def, this.b.power ? 1 : 0.45);
+      c.push(0, 0, 0, CELL / 10.5, CELL / 10.5);
+      FX_ART.turret(c);
+      c.pop();
+      this.ctxCache.set(key, ctx);
+    }
+    void u;
+    return ctx;
+  }
+
+  /** Draw one frame. `alpha` = fraction of the way to the next tick (0–1). */
+  render(alpha: number, t: number): void {
+    const b = this.b;
+    const M = b.map;
+    this.drawStatic();
+    const enemy = this.side === 'att' ? 'def' : 'att';
+    // units
+    const live = new Set<number>();
+    for (const u of b.units) {
+      const show = u.alive && !u.retreated && (u.side === this.side || b.seen[this.side].has(u.id));
+      let g = this.unitGfx.get(u.id);
+      if (!show) {
+        if (g) g.visible = false;
+        continue;
+      }
+      live.add(u.id);
+      const ctx = u.kind === 'turret' ? this.turretCtx(u) : this.soldierCtx(u);
+      if (!g) {
+        g = new Graphics(ctx);
+        this.unitGfx.set(u.id, g);
+        this.unitL.addChild(g);
+      } else if (g.context !== ctx) g.context = ctx;
+      g.visible = true;
+      const p = this.prev.get(u.id) ?? u;
+      const x = p.x + (u.x - p.x) * alpha;
+      const y = p.y + (u.y - p.y) * alpha;
+      g.position.set(x * CELL, y * CELL);
+      g.rotation = u.kind === 'turret' ? u.face + Math.PI / 2 : u.face + Math.PI / 2;
+      g.alpha = u.stun > 0 ? 0.5 + 0.3 * Math.sin(t * 20) : 1;
+    }
+    // overlays: health, selection, channels, order lines
+    const o = this.over;
+    o.clear();
+    // alarms and room hover
+    for (const a of b.alarms) {
+      const r = M.rooms[a.room]!;
+      for (const c of r.cells) o.rect((c % M.W) * CELL, Math.floor(c / M.W) * CELL, CELL, CELL);
+      o.fill({ color: MOD_COLOUR, alpha: 0.08 * (1 - (b.t - a.t) / 4) * (Math.sin(t * 10) > 0 ? 1 : 0.4) });
+    }
+    if (this.hoverRoom >= 0 && this.roomVisible(this.hoverRoom) !== 'none') {
+      for (const c of M.rooms[this.hoverRoom]!.cells) o.rect((c % M.W) * CELL, Math.floor(c / M.W) * CELL, CELL, CELL);
+      o.fill({ color: MOD_COLOUR, alpha: 0.05 });
+    }
+    // capture ring in the command room
+    if (b.capture > 0 && (this.side === 'def' || b.discovered[M.coreRoom])) {
+      const r = M.rooms[M.coreRoom]!;
+      o.circle(r.cx * CELL, r.cy * CELL, CELL * 1.6).stroke({ width: 3, color: SIDE_COL.att, alpha: 0.25 });
+      o.moveTo(r.cx * CELL, r.cy * CELL - CELL * 1.6).arc(r.cx * CELL, r.cy * CELL, CELL * 1.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * b.capture).stroke({ width: 3, color: SIDE_COL.att, alpha: 0.9 });
+    }
+    // comms blips and last known positions of enemy groups
+    for (const [r, n] of b.blips[this.side]) {
+      const room = M.rooms[r]!;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 4 + r);
+      o.circle(room.cx * CELL, room.cy * CELL, CELL * (0.8 + 0.3 * pulse)).stroke({ width: 1.2, color: SIDE_COL[enemy], alpha: 0.5 });
+      for (let i = 0; i < Math.min(n, 6); i++) o.circle(room.cx * CELL + (i - Math.min(n, 6) / 2 + 0.5) * 6, room.cy * CELL - CELL * 1.2, 1.8).fill({ color: SIDE_COL[enemy], alpha: 0.7 });
+    }
+    for (const [, p] of b.lastKnown[this.side]) {
+      if (b.t - p.t < 0.3) continue;
+      const a = Math.max(0, 1 - (b.t - p.t) / 15);
+      o.circle(p.x * CELL, p.y * CELL, CELL * 1.2).stroke({ width: 1.2, color: SIDE_COL[enemy], alpha: 0.6 * a });
+      o.moveTo(p.x * CELL - 5, p.y * CELL - 5).lineTo(p.x * CELL + 5, p.y * CELL + 5).moveTo(p.x * CELL + 5, p.y * CELL - 5).lineTo(p.x * CELL - 5, p.y * CELL + 5).stroke({ width: 1.2, color: SIDE_COL[enemy], alpha: 0.6 * a });
+    }
+    for (const u of b.units) {
+      if (!live.has(u.id)) continue;
+      const g = this.unitGfx.get(u.id)!;
+      const x = g.position.x;
+      const y = g.position.y;
+      const sel = u.side === this.side && u.group === this.selected;
+      if (sel) o.circle(x, y, CELL * 0.62).stroke({ width: 1.4, color: MOD_COLOUR, alpha: 0.8 });
+      // health (and shield)
+      const w = CELL * 0.8;
+      const frac = u.hp / u.maxHp;
+      if (frac < 0.999 || sel) {
+        o.rect(x - w / 2, y + CELL * 0.55, w, 2.4).fill({ color: 0x000000, alpha: 0.6 });
+        o.rect(x - w / 2, y + CELL * 0.55, w * frac, 2.4).fill({ color: frac > 0.5 ? SIDE_COL[u.side] : frac > 0.25 ? 0xffd37a : 0xff4d4d, alpha: 0.95 });
+      }
+      if (u.shield > 0) o.rect(x - w / 2, y + CELL * 0.55 - 3, (w * u.shield) / 40, 1.6).fill({ color: 0x7fd0ff, alpha: 0.9 });
+      if (u.channel && u.channel.kind !== 'heal') {
+        const f = Math.min(1, u.channel.prog / u.channel.need);
+        o.moveTo(x, y - CELL * 0.75).arc(x, y, CELL * 0.75, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f).stroke({ width: 2, color: MOD_COLOUR, alpha: 0.9 });
+      }
+      if (u.channel?.kind === 'heal') {
+        o.moveTo(x - 3, y - CELL * 0.75).lineTo(x + 3, y - CELL * 0.75).moveTo(x, y - CELL * 0.75 - 3).lineTo(x, y - CELL * 0.75 + 3).stroke({ width: 1.4, color: MOD_COLOUR, alpha: 0.9 });
+      }
+      if (u.burnT > 0) o.circle(x, y, CELL * 0.4).stroke({ width: 1, color: 0xffb36b, alpha: 0.5 + 0.4 * Math.sin(t * 15) });
+    }
+    // selected group's order line(s)
+    const g = b.groups[this.selected];
+    if (g && g.side === this.side) {
+      const c0 = b.groupCentre(g);
+      const lines: { x: number; y: number }[] = [];
+      const targetOf = (ord: { kind: string; room?: number; group?: number } | null, fallbackRoom: number) => {
+        if (!ord) return null;
+        if (ord.group !== undefined && ord.group >= 0) {
+          const tg = b.groups[ord.group];
+          if (tg) {
+            const lk = b.lastKnown[this.side].get(tg.id);
+            if (tg.side === this.side) return b.groupCentre(tg);
+            if (lk) return lk;
+          }
+          return null;
+        }
+        const r = ord.room ?? fallbackRoom;
+        const room = M.rooms[r];
+        return room ? { x: room.cx, y: room.cy } : null;
+      };
+      const first = targetOf(g.pending?.order ?? g.order, g.room);
+      if (first) lines.push(first);
+      for (const q of g.queue) {
+        const p = targetOf(q, -1);
+        if (p) lines.push(p);
+      }
+      let px = c0.x;
+      let py = c0.y;
+      lines.forEach((p, i) => {
+        o.moveTo(px * CELL, py * CELL).lineTo(p.x * CELL, p.y * CELL).stroke({ width: i ? 1 : 1.6, color: MOD_COLOUR, alpha: i ? 0.35 : 0.7 });
+        o.circle(p.x * CELL, p.y * CELL, 4).stroke({ width: 1.2, color: MOD_COLOUR, alpha: i ? 0.35 : 0.8 });
+        px = p.x;
+        py = p.y;
+      });
+    }
+    // shots
+    const f = this.fxG;
+    f.clear();
+    for (const s of b.shots) {
+      const visible = s.side === this.side || [s.x0, s.x1].length > 0;
+      if (!visible) continue;
+      const age = (b.t - s.t) / 0.35;
+      const a = Math.max(0, 1 - age);
+      f.moveTo(s.x0 * CELL, s.y0 * CELL).lineTo(s.x1 * CELL, s.y1 * CELL).stroke({ width: s.splash ? 1.6 : 1, color: DMG_COL[s.type] ?? 0xffffff, alpha: 0.75 * a });
+      if (s.splash) f.circle(s.x1 * CELL, s.y1 * CELL, CELL * (0.4 + s.splash * 0.5) * (0.6 + age)).stroke({ width: 1.5, color: DMG_COL.explosive!, alpha: 0.8 * a });
+    }
+  }
+}

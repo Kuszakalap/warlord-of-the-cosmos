@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HQ battle</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a mercenary general's tactical console, terse
+   IDEA: the HQ as a glowing sensor plan; you command groups, never single soldiers
+   COLOUR and TYPE: deep space ground, teal = defenders, coral = attackers, white = modifiers and orders; Chakra Petch + Inter
+   LAYOUT: setup page (side, HQ, roster, groups), then battle: top bar | groups | map | inspect + log */
+:root{color-scheme:dark;--bg:#060a0d;--panel:#0b1418;--line:#1c2d33;--ink:#d3e6e8;--mute:#86a2a8;--def:#3fe0b0;--att:#ff6b57;--w:#eaf6ff;--side:var(--def)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif}
+h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.15}
+button,input,select,textarea{font:inherit;color:inherit}
+[hidden]{display:none!important}
+.btn{color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:36px;padding:0 12px;cursor:pointer}
+.btn:hover{color:var(--ink);border-color:#2d454d}
+.btn[aria-pressed=true]{color:#03140f;background:var(--side);border-color:var(--side)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.go{color:#03140f;background:var(--side);border-color:var(--side);font-weight:500}
+.btn.go:disabled{background:var(--panel);color:var(--mute);border-color:var(--line);opacity:1}
+.btn.sm{min-height:30px;padding:0 9px;font-size:13px}
+.btn:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--side);outline-offset:2px}
+input[type=number],select,textarea,input[type=text]{background:#08111a;border:1px solid var(--line);border-radius:6px;min-height:34px;padding:0 8px}
+input[type=number]{width:64px}
+textarea{width:100%;min-height:80px;padding:8px;font:12px ui-monospace,monospace;color:var(--mute)}
+.mute{color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* ---------- setup ---------- */
+#setup{max-width:1180px;margin:0 auto;padding:22px max(3vw,14px) 60px}
+#setup header h1{font-size:clamp(28px,4vw,40px)}
+#setup header p{color:var(--mute);margin:6px 0 0;max-width:80ch}
+.sec{margin-top:24px;border-top:1px solid var(--line);padding-top:16px}
+.sec h2{font-size:20px;margin-bottom:8px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.sec h2 small{font:500 14px Inter,sans-serif;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.types{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.type{background:#08111a;border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px}
+.type canvas{width:96px;height:96px;border-radius:6px;background:#071217}
+.type b{display:block;font-weight:500;line-height:1.25}
+.type .d{font-size:12.5px;color:var(--mute);line-height:1.4}
+.type .d em{font-style:normal;color:var(--w)}
+.type .ctl{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.step{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.step button{background:var(--panel);border:0;width:30px;height:30px;cursor:pointer;color:var(--ink)}
+.step span{min-width:30px;text-align:center;font-variant-numeric:tabular-nums}
+table.groups{width:100%;border-collapse:collapse;font-size:14px}
+table.groups th{text-align:left;font-weight:500;color:var(--mute);padding:4px 6px;border-bottom:1px solid var(--line)}
+table.groups td{padding:4px 6px;border-bottom:1px solid #12222a}
+table.groups input[type=text]{width:100%}
+.warn{color:var(--att)}
+.ok{color:var(--side)}
+.hqprev{width:100%;max-width:560px;aspect-ratio:60/44;background:#071217;border-radius:8px;border:1px solid var(--line)}
+
+/* ---------- battle ---------- */
+#battle{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);background:rgba(6,10,13,.96)}
+.top h1{font-size:20px}
+.badge{font:600 13px 'Chakra Petch',sans-serif;padding:3px 8px;border-radius:5px;color:#03140f;background:var(--side)}
+.timer{font:600 20px 'Chakra Petch',sans-serif;font-variant-numeric:tabular-nums}
+.cap{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+.cap .bar{width:140px;height:8px;border-radius:4px;background:#132229;overflow:hidden}
+.cap .bar i{display:block;height:100%;background:var(--att);width:0}
+.grp{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.wrap{display:grid;grid-template-columns:280px minmax(0,1fr) 300px;grid-template-rows:minmax(0,1fr);min-height:0}
+.pane{background:var(--panel);overflow:auto;overscroll-behavior:contain;padding:10px;min-height:0}
+#groups{border-right:1px solid var(--line)}
+#side{border-left:1px solid var(--line);display:grid;grid-template-rows:minmax(0,1fr) minmax(120px,38%);padding:0}
+#insp{overflow:auto;padding:10px;overscroll-behavior:contain}
+#log{overflow:auto;border-top:1px solid var(--line);padding:8px 10px;font-size:13px;color:var(--mute);overscroll-behavior:contain}
+#log div{padding:1px 0}#log b{color:var(--ink);font-weight:500;font-variant-numeric:tabular-nums;margin-right:6px}
+.stage{position:relative;background:#071217;overflow:hidden;touch-action:none}
+.stage canvas{display:block;position:absolute;inset:0;width:100%;height:100%}
+.hint{position:absolute;left:10px;bottom:8px;right:10px;pointer-events:none;font-size:12.5px;color:var(--mute);text-shadow:0 1px 2px #000}
+.hint b{color:var(--w);font-weight:500}
+.tip{position:absolute;pointer-events:none;background:rgba(9,17,21,.96);border:1px solid #2a434a;border-radius:6px;padding:6px 8px;font-size:12.5px;max-width:300px;display:none;z-index:5}
+.menu{position:absolute;background:rgba(9,17,21,.98);border:1px solid #2a434a;border-radius:8px;padding:4px;display:none;z-index:6;min-width:210px;box-shadow:0 6px 20px #0008}
+.menu .h{font-size:12px;color:var(--mute);padding:4px 8px}
+.menu button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:5px;padding:6px 8px;cursor:pointer;color:var(--ink);font-size:14px}
+.menu button:hover,.menu button:focus-visible{background:#132229;outline:none}
+.menu button.def{color:var(--w);font-weight:500}
+.menu button small{color:var(--mute);margin-left:6px}
+.gcard{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;background:#08111a;cursor:pointer}
+.gcard.sel{border-color:var(--w)}
+.gcard.dead{opacity:.45}
+.gcard .t{display:flex;gap:8px;align-items:baseline}
+.gcard .t b{font-weight:500;flex:1;line-height:1.25}
+.gcard .k{font:600 12px 'Chakra Petch',sans-serif;color:#03140f;background:var(--side);border-radius:4px;padding:0 5px}
+.gcard .o{font-size:12.5px;color:var(--mute);margin-top:2px}
+.gcard .o em{color:var(--w);font-style:normal}
+.gcard .hp{display:flex;gap:2px;margin-top:5px}
+.gcard .hp i{flex:1;height:4px;border-radius:2px;background:#132229;overflow:hidden;position:relative}
+.gcard .hp i s{position:absolute;inset:0;background:var(--side);text-decoration:none}
+.gcard .acts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin-top:6px}
+.gcard .acts .btn{min-height:26px;padding:0 4px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.insp h3{font-size:16px;margin-bottom:4px}
+.insp .u{border-top:1px solid #12222a;padding:5px 0;font-size:12.5px;color:var(--mute)}
+.insp .u b{color:var(--ink);font-weight:500}
+.insp em{color:var(--w);font-style:normal}
+.end{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:#060a0dcc;z-index:10}
+.end .box{background:var(--panel);border:1px solid var(--side);border-radius:12px;padding:22px;max-width:460px}
+.end h2{font-size:28px;margin-bottom:8px}
+@media (max-width:1100px){#battle{height:auto;overflow:visible}.wrap{grid-template-columns:1fr}.stage{height:70vh;order:-1}#side{grid-template-rows:auto auto}}
+</style></head><body>
+
+<main id="setup">
+  <header>
+    <h1>HQ battle</h1>
+    <p>Warlord of the Cosmos, L5 Prototype 1. You command groups, never single soldiers: each group follows your orders, and each soldier fights by its behaviour plan. Pick a side, build your roster and groups, then fight for the command room.</p>
+  </header>
+  <section class="sec">
+    <h2>Your side</h2>
+    <div class="row" role="group" aria-label="Side">
+      <button class="btn" id="sAtt" aria-pressed="true">Attack: take the command room</button>
+      <button class="btn" id="sDef" aria-pressed="false">Defend: hold the HQ</button>
+    </div>
+    <p class="mute" id="sideTxt" style="margin:8px 0 0;font-size:14px"></p>
+  </section>
+  <section class="sec">
+    <h2>The HQ</h2>
+    <div class="row">
+      <label><input type="radio" name="hqsrc" value="ai" checked> Built by the AI (Balanced) from seed <input type="number" id="hqSeed" min="1" value="1"></label>
+      <label><input type="radio" name="hqsrc" value="json"> From the HQ builder (paste the confirmed layout)</label>
+    </div>
+    <textarea id="hqJson" placeholder="Paste the layout from the HQ builder's Confirm HQ panel" hidden></textarea>
+    <p id="hqMsg" class="mute" style="font-size:13.5px;margin:6px 0"></p>
+    <canvas id="hqPrev" class="hqprev" hidden></canvas>
+  </section>
+  <section class="sec">
+    <h2>Your roster <small id="rosterTxt"></small></h2>
+    <div class="types" id="types"></div>
+  </section>
+  <section class="sec">
+    <h2>Your groups <small>up to 10; a group can be one type or a mix</small></h2>
+    <table class="groups"><thead id="gHead"></thead><tbody id="gBody"></tbody></table>
+    <div class="row" style="margin-top:8px"><button class="btn sm" id="gAuto">Suggest groups</button><button class="btn sm" id="gAdd">Add group</button><span id="gMsg" style="font-size:13.5px"></span></div>
+  </section>
+  <section class="sec">
+    <h2>Start</h2>
+    <div class="row"><label class="mute">Battle seed <input type="number" id="bSeed" min="1" value="1"></label>
+      <label class="mute">Pace <select id="pace"><option value="1">Spec numbers (as in spec/03)</option><option value="0.5">Half: soldiers move and hurt at 50 %</option></select></label>
+      <button class="btn go" id="start">Deploy and fight</button></div>
+    <p class="mute" style="font-size:13.5px;margin:6px 0 0">Pace is a playtest knob, not a design decision: with the spec numbers a battle is usually decided in one to two minutes. Game speed (½× to 4×) and pause are on the battle screen.</p>
+    <p class="mute" id="enemyTxt" style="font-size:14px;margin:8px 0 0"></p>
+  </section>
+</main>
+
+<div id="battle" hidden>
+  <div class="top">
+    <h1>HQ battle</h1><span class="badge" id="bSide"></span>
+    <span class="timer" id="timer" title="Time until defender reinforcements arrive">15:00</span>
+    <span class="cap">Command room <span class="bar"><i id="capBar"></i></span><span id="capTxt">0 %</span></span>
+    <div class="grp" role="group" aria-label="Speed"><button class="btn sm" data-sp="0" title="Pause (Space): a development crutch">❚❚</button><button class="btn sm" data-sp="0.5">½×</button><button class="btn sm" data-sp="1" aria-pressed="true">1×</button><button class="btn sm" data-sp="2">2×</button><button class="btn sm" data-sp="4">4×</button></div>
+    <div class="grp"><button class="btn sm" id="fitV">Fit HQ</button><button class="btn sm" id="focusG">Follow group</button><label class="mute" style="font-size:13px"><input type="checkbox" id="names" checked> Names</label><label class="mute" style="font-size:13px"><input type="checkbox" id="glow" checked> Glow</label><button class="btn sm" id="quit">Back to setup</button></div>
+  </div>
+  <div class="wrap">
+    <aside class="pane" id="groups" aria-label="Your groups"></aside>
+    <div class="stage" id="stage">
+      <div class="tip" id="tip"></div>
+      <div class="menu" id="menu" role="menu"></div>
+      <div class="hint" id="hint"><b>1–0</b> or click a soldier: select a group · <b>right-click</b> a room or enemy: orders (<b>Shift</b> queues) · drag: pan · wheel: zoom · <b>Space</b>: pause</div>
+      <div class="end" id="end"><div class="box" id="endBox"></div></div>
+    </div>
+    <aside id="side"><div id="insp" class="insp"></div><div id="log" aria-live="polite"></div></aside>
+  </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body></html>

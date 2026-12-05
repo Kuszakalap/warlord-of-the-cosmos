@@ -67,7 +67,7 @@ export interface Body {
   toolSpeed?: number;
   note: string;
 }
-export const BODIES = {
+const BODY_DATA = {
   light: { n: 'Light trooper', hp: 100, speed: 3.0, sight: 12, note: 'Fast and quiet.' },
   armoured: { n: 'Armoured trooper', hp: 130, speed: 2.6, sight: 12, note: 'All-rounder.' },
   heavy: { n: 'Heavy suit', hp: 170, speed: 2.0, sight: 11, heavyOneArm: true, note: 'Slow and tough; holds a two-handed weapon in one arm.' },
@@ -84,7 +84,8 @@ export const BODIES = {
   infiltrator: { n: 'Infiltrator suit', hp: 85, speed: 3.2, sight: 12, stealthBias: true, note: 'Fragile; usually carries a stealth field.' },
   engineer: { n: 'Engineer rig', hp: 110, speed: 2.6, sight: 12, toolSpeed: 1.5, note: 'Tools and room actions 1.5× faster.' },
 } as const satisfies Record<string, Body>;
-export type BodyKey = keyof typeof BODIES;
+export type BodyKey = keyof typeof BODY_DATA;
+export const BODIES: Record<BodyKey, Body> = BODY_DATA;
 export const body = (k: BodyKey): Body => BODIES[k];
 
 /**
@@ -113,7 +114,7 @@ export interface Form {
   swap?: number;
   note: string;
 }
-export const FORMS = {
+const FORM_DATA = {
   pistol: { n: 'Pistol', hands: 1, dmg: 8, rate: 2.0, opt: 8, max: 14, acc: 0.85, swap: 0.2, note: 'Light sidearm; swaps in 0.2 s.' },
   smg: { n: 'SMG', hands: 1, dmg: 5, rate: 4.5, opt: 6, max: 12, acc: 0.8, note: 'Close and fast.' },
   shotgun: { n: 'Shotgun', hands: 1, dmg: 3, pellets: 6, rate: 1.2, opt: 4, max: 9, acc: 0.9, note: 'Close burst; pellets spread.' },
@@ -159,7 +160,8 @@ export const FORMS = {
   blade: { n: 'Blade', hands: 1, dmg: 25, rate: 1.2, opt: 1, max: 1, acc: 0.95, melee: true, note: 'Melee.' },
   baton: { n: 'Baton', hands: 1, dmg: 15, rate: 1.5, opt: 1, max: 1, acc: 0.95, melee: true, stagger: 0.5, note: 'Melee; each hit staggers for 0.5 s.' },
 } as const satisfies Record<string, Form>;
-export type FormKey = keyof typeof FORMS;
+export type FormKey = keyof typeof FORM_DATA;
+export const FORMS: Record<FormKey, Form> = FORM_DATA;
 export const FORM_KEYS = Object.keys(FORMS) as FormKey[];
 export const form = (k: FormKey): Form => FORMS[k];
 

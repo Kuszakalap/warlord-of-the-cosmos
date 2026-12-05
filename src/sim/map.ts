@@ -1,0 +1,482 @@
+/**
+ * Battle map built from an HQ layout (`spec/05` §4.4, §4.9): a cell grid with walls on cell edges,
+ * doors, entry gates, rooms, fixtures with cover (§4.3 C), line of sight and pathfinding.
+ * Pure logic, no rendering.
+ */
+import { DX, DY, K, RULES, blockOf, doors as hqDoors, fn, rotData, FX_META, type FxKey, type HQState, type ModKey, type StructType } from '@/data/hq';
+
+/** Cells of open ground around the HQ plot, where attackers stage. */
+export const MARGIN = 6;
+
+export type CoverLevel = 0 | 1 | 2;
+export interface Room {
+  idx: number;
+  /** HQ block id. */
+  id: string;
+  fn: string;
+  t: StructType;
+  name: string;
+  cells: number[];
+  /** Mean cell position (cell units, centre = +0.5). */
+  cx: number;
+  cy: number;
+  mods: ModKey[];
+  doors: number[];
+  nbrs: number[];
+  fixtures: number[];
+  /** Entries only: outside cells right in front of the gate. */
+  gateOut: number[];
+}
+export interface BDoor {
+  idx: number;
+  a: number;
+  b: number;
+  /** Cells on side a and side b touching the opening. */
+  cellsA: number[];
+  cellsB: number[];
+  /** Opening end points (cell units) and direction from a. */
+  p0: [number, number];
+  p1: [number, number];
+  d: number;
+  state: 'open' | 'sealed';
+  /** Breach progress 0–1 when being forced. */
+  breach: number;
+}
+export interface BFixture {
+  idx: number;
+  k: FxKey;
+  room: number;
+  /** Index within the block's fixture list (for the renderer). */
+  fxIdx: number;
+  x: number;
+  y: number;
+  a: number;
+  cell: number;
+  cover: CoverLevel;
+  /** Flipped tables / toppled planters. */
+  toppled: boolean;
+  destroyed: boolean;
+}
+
+export class BattleMap {
+  readonly W: number;
+  readonly H: number;
+  /** Room index per cell, -1 = outside. */
+  readonly room: Int16Array;
+  /** Edge state per cell and direction (0 up, 1 right, 2 down, 3 left): 0 open, 1 wall, ≥2 door index + 2. */
+  readonly edge: Int16Array;
+  readonly cover: Uint8Array;
+  readonly blocked: Uint8Array;
+  readonly sightBlk: Uint8Array;
+  /** Outside cells reachable from the map edge (not courtyards). */
+  readonly exterior: Uint8Array;
+  readonly rooms: Room[] = [];
+  readonly doors: BDoor[] = [];
+  readonly fixtures: BFixture[] = [];
+  readonly coreRoom: number;
+  readonly entryRooms: number[];
+  /** Room-graph distance (doors) from each room to the command room. */
+  readonly coreDist: number[];
+
+  constructor(readonly hq: HQState) {
+    const M = MARGIN;
+    this.W = RULES.PLOT.w + 2 * M;
+    this.H = RULES.PLOT.h + 2 * M;
+    const N = this.W * this.H;
+    this.room = new Int16Array(N).fill(-1);
+    this.edge = new Int16Array(N * 4);
+    this.cover = new Uint8Array(N);
+    this.blocked = new Uint8Array(N);
+    this.sightBlk = new Uint8Array(N);
+    this.exterior = new Uint8Array(N);
+    const byId = new Map<string, number>();
+    for (const [id, pl] of hq.placed) {
+      const b = blockOf(hq, id);
+      const F = fn(b.fn);
+      const R = rotData(b, pl.rot);
+      const r: Room = { idx: this.rooms.length, id, fn: b.fn, t: F.t, name: F.n, cells: [], cx: 0, cy: 0, mods: b.mods, doors: [], nbrs: [], fixtures: [], gateOut: [] };
+      for (const [x, y] of R.cells) {
+        const i = this.idx(x + pl.ox + M, y + pl.oy + M);
+        this.room[i] = r.idx;
+        r.cells.push(i);
+      }
+      r.cx = r.cells.reduce((s, i) => s + (i % this.W) + 0.5, 0) / r.cells.length;
+      r.cy = r.cells.reduce((s, i) => s + Math.floor(i / this.W) + 0.5, 0) / r.cells.length;
+      byId.set(id, r.idx);
+      this.rooms.push(r);
+    }
+    // walls between different regions
+    for (let i = 0; i < N; i++)
+      for (let d = 0; d < 4; d++) {
+        const j = this.step(i, d);
+        this.edge[i * 4 + d] = j < 0 ? 1 : this.room[j] === this.room[i] ? 0 : 1;
+      }
+    // gates
+    for (const [id, pl] of hq.placed) {
+      const b = blockOf(hq, id);
+      const r = this.rooms[byId.get(id)!]!;
+      for (const e of rotData(b, pl.rot).gate) {
+        const i = this.idx(e.x + pl.ox + M, e.y + pl.oy + M);
+        const j = this.step(i, e.d);
+        if (j < 0) continue;
+        this.edge[i * 4 + e.d] = 0;
+        this.edge[j * 4 + ((e.d + 2) % 4)] = 0;
+        r.gateOut.push(j);
+      }
+    }
+    // doors (builder-closed optional doors stay walls, D24)
+    for (const d of hqDoors(hq)) {
+      if (!d.open) continue;
+      const a = byId.get(d.a)!;
+      const b = byId.get(d.b)!;
+      const bd: BDoor = { idx: this.doors.length, a, b, cellsA: [], cellsB: [], p0: [d.p0[0] + M, d.p0[1] + M], p1: [d.p1[0] + M, d.p1[1] + M], d: d.d, state: 'open', breach: 0 };
+      for (const e of d.edges) {
+        const i = this.idx(e.x + M, e.y + M);
+        const j = this.step(i, e.d);
+        this.edge[i * 4 + e.d] = bd.idx + 2;
+        this.edge[j * 4 + ((e.d + 2) % 4)] = bd.idx + 2;
+        bd.cellsA.push(i);
+        bd.cellsB.push(j);
+      }
+      this.doors.push(bd);
+      this.rooms[a]!.doors.push(bd.idx);
+      this.rooms[b]!.doors.push(bd.idx);
+      this.rooms[a]!.nbrs.push(b);
+      this.rooms[b]!.nbrs.push(a);
+    }
+    // fixtures
+    const protectedCells = new Set<number>();
+    for (const d of this.doors) for (const c of [...d.cellsA, ...d.cellsB]) protectedCells.add(c);
+    for (const r of this.rooms) for (const g of r.gateOut) for (let d = 0; d < 4; d++) {
+      const j = this.step(g, d);
+      if (j >= 0 && this.room[j] === r.idx) protectedCells.add(j);
+    }
+    for (const [id, pl] of hq.placed) {
+      const b = blockOf(hq, id);
+      const r = this.rooms[byId.get(id)!]!;
+      rotData(b, pl.rot).fx.forEach((f, fxIdx) => {
+        const x = f.x + pl.ox + M;
+        const y = f.y + pl.oy + M;
+        const cell = this.idx(Math.floor(x), Math.floor(y));
+        const meta = FX_META[f.k] as { cover?: 'hard' | 'soft'; sight?: boolean };
+        const cover: CoverLevel = meta.cover === 'hard' ? 2 : meta.cover === 'soft' ? 1 : 0;
+        const bf: BFixture = { idx: this.fixtures.length, k: f.k, room: r.idx, fxIdx, x, y, a: f.a, cell, cover, toppled: false, destroyed: false };
+        this.fixtures.push(bf);
+        r.fixtures.push(bf.idx);
+        if (cover > this.cover[cell]!) this.cover[cell] = cover;
+        if (meta.sight) this.sightBlk[cell] = 1;
+        if (cover === 2 && !protectedCells.has(cell)) this.blocked[cell] = 1;
+      });
+    }
+    // connectivity repair: every free cell of a room must be reachable from its doors/gates
+    for (const r of this.rooms) this.repairRoom(r);
+    this.coreRoom = this.rooms.find((r) => r.t === 'core')?.idx ?? 0;
+    this.entryRooms = this.rooms.filter((r) => r.t === 'entry').map((r) => r.idx);
+    this.coreDist = this.roomDist([this.coreRoom]);
+    // exterior: outside cells connected to the map border
+    const q: number[] = [];
+    for (let x = 0; x < this.W; x++)
+      for (const y of [0, this.H - 1]) {
+        const i = this.idx(x, y);
+        if (!this.exterior[i]) {
+          this.exterior[i] = 1;
+          q.push(i);
+        }
+      }
+    for (let y = 0; y < this.H; y++)
+      for (const x of [0, this.W - 1]) {
+        const i = this.idx(x, y);
+        if (!this.exterior[i]) {
+          this.exterior[i] = 1;
+          q.push(i);
+        }
+      }
+    while (q.length) {
+      const i = q.pop()!;
+      for (let d = 0; d < 4; d++) {
+        const j = this.step(i, d);
+        if (j >= 0 && !this.exterior[j] && this.room[j] === -1) {
+          this.exterior[j] = 1;
+          q.push(j);
+        }
+      }
+    }
+  }
+
+  idx(x: number, y: number): number {
+    return y * this.W + x;
+  }
+  cx(i: number): number {
+    return (i % this.W) + 0.5;
+  }
+  cy(i: number): number {
+    return Math.floor(i / this.W) + 0.5;
+  }
+  cellAt(x: number, y: number): number {
+    const cx = Math.floor(x);
+    const cy = Math.floor(y);
+    if (cx < 0 || cy < 0 || cx >= this.W || cy >= this.H) return -1;
+    return cy * this.W + cx;
+  }
+  /** Neighbour in an orthogonal direction, or -1 off the map. */
+  step(i: number, d: number): number {
+    const x = (i % this.W) + DX[d as 0]!;
+    const y = Math.floor(i / this.W) + DY[d as 0]!;
+    if (x < 0 || y < 0 || x >= this.W || y >= this.H) return -1;
+    return y * this.W + x;
+  }
+  /** Whether the edge (i, d) can be crossed by movement. */
+  passEdge(i: number, d: number): boolean {
+    const e = this.edge[i * 4 + d]!;
+    if (e === 0) return true;
+    if (e === 1) return false;
+    return this.doors[e - 2]!.state === 'open';
+  }
+  /** Door index on edge (i, d), or -1. */
+  doorOn(i: number, d: number): number {
+    const e = this.edge[i * 4 + d]!;
+    return e >= 2 ? e - 2 : -1;
+  }
+
+  private repairRoom(r: Room): void {
+    const entrances = new Set<number>();
+    for (const d of r.doors) {
+      const D = this.doors[d]!;
+      for (const c of D.a === r.idx ? D.cellsA : D.cellsB) entrances.add(c);
+    }
+    for (const g of r.gateOut)
+      for (let d = 0; d < 4; d++) {
+        const j = this.step(g, d);
+        if (j >= 0 && this.room[j] === r.idx) entrances.add(j);
+      }
+    const reach = (): Set<number> => {
+      const seen = new Set<number>();
+      const q = [...entrances].filter((c) => !this.blocked[c]);
+      q.forEach((c) => seen.add(c));
+      while (q.length) {
+        const i = q.pop()!;
+        for (let d = 0; d < 4; d++) {
+          const j = this.step(i, d);
+          if (j < 0 || seen.has(j) || this.room[j] !== r.idx || this.blocked[j] || this.edge[i * 4 + d] !== 0) continue;
+          seen.add(j);
+          q.push(j);
+        }
+      }
+      return seen;
+    };
+    for (let guard = 0; guard < 20; guard++) {
+      const seen = reach();
+      const lost = r.cells.filter((c) => !this.blocked[c] && !seen.has(c));
+      if (!lost.length) return;
+      // unblock the blocked cell that touches both regions (or any blocked cell next to a lost cell)
+      let fixed = false;
+      for (const c of r.cells) {
+        if (!this.blocked[c]) continue;
+        let toLost = false;
+        let toSeen = false;
+        for (let d = 0; d < 4; d++) {
+          const j = this.step(c, d);
+          if (j < 0 || this.room[j] !== r.idx) continue;
+          if (seen.has(j)) toSeen = true;
+          if (lost.includes(j)) toLost = true;
+        }
+        if (toLost && toSeen) {
+          this.blocked[c] = 0;
+          fixed = true;
+          break;
+        }
+      }
+      if (!fixed) {
+        for (const c of r.cells) this.blocked[c] = 0;
+        return;
+      }
+    }
+  }
+
+  /** Room-graph BFS distance (through open doors) from a set of rooms. */
+  roomDist(from: number[], passSealed = true): number[] {
+    const dist = new Array<number>(this.rooms.length).fill(Infinity);
+    const q = [...from];
+    for (const f of from) dist[f] = 0;
+    while (q.length) {
+      const u = q.shift()!;
+      for (const di of this.rooms[u]!.doors) {
+        const D = this.doors[di]!;
+        if (!passSealed && D.state !== 'open') continue;
+        const v = D.a === u ? D.b : D.a;
+        if (dist[v]! > dist[u]! + 1) {
+          dist[v] = dist[u]! + 1;
+          q.push(v);
+        }
+      }
+    }
+    return dist;
+  }
+
+  /**
+   * Line of sight between two points (cell units). Walls, sealed doors and sight-blocking fixtures
+   * (shelving, stalls, server racks) block it; fixtures in the end cells don't.
+   */
+  los(x0: number, y0: number, x1: number, y1: number): boolean {
+    let cx = Math.floor(x0);
+    let cy = Math.floor(y0);
+    const tx = Math.floor(x1);
+    const ty = Math.floor(y1);
+    const ddx = x1 - x0;
+    const ddy = y1 - y0;
+    const sx = ddx > 0 ? 1 : -1;
+    const sy = ddy > 0 ? 1 : -1;
+    const tdx = ddx !== 0 ? Math.abs(1 / ddx) : Infinity;
+    const tdy = ddy !== 0 ? Math.abs(1 / ddy) : Infinity;
+    let tmx = ddx !== 0 ? (sx > 0 ? cx + 1 - x0 : x0 - cx) * tdx : Infinity;
+    let tmy = ddy !== 0 ? (sy > 0 ? cy + 1 - y0 : y0 - cy) * tdy : Infinity;
+    let guard = 0;
+    while ((cx !== tx || cy !== ty) && guard++ < 200) {
+      const i = cy * this.W + cx;
+      let d: number;
+      if (tmx < tmy) {
+        d = sx > 0 ? 1 : 3;
+        cx += sx;
+        tmx += tdx;
+      } else {
+        d = sy > 0 ? 2 : 0;
+        cy += sy;
+        tmy += tdy;
+      }
+      if (cx < 0 || cy < 0 || cx >= this.W || cy >= this.H) return false;
+      if (!this.passEdge(i, d)) return false;
+      if ((cx !== tx || cy !== ty) && this.sightBlk[cy * this.W + cx]) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Cover the target at (x1, y1) gets against a shot from (x0, y0): the best cover among the target's
+   * own cell and the cells next to it on the shooter's side. 2 = hard, 1 = soft.
+   */
+  coverAgainst(x0: number, y0: number, x1: number, y1: number): CoverLevel {
+    const ti = this.cellAt(x1, y1);
+    if (ti < 0) return 0;
+    let best: CoverLevel = this.cover[ti]! >= 1 ? 1 : 0;
+    const ang = Math.atan2(y0 - y1, x0 - x1);
+    const tcx = Math.floor(x1);
+    const tcy = Math.floor(y1);
+    for (const off of [-0.6, 0, 0.6]) {
+      const a = ang + off;
+      const nx = Math.round(Math.cos(a));
+      const ny = Math.round(Math.sin(a));
+      if (nx === 0 && ny === 0) continue;
+      const x = tcx + nx;
+      const y = tcy + ny;
+      if (x < 0 || y < 0 || x >= this.W || y >= this.H) continue;
+      const c = this.cover[y * this.W + x]! as CoverLevel;
+      if (c > best) best = c;
+    }
+    // a wall edge right next to the target toward the shooter (shooting through a door at an angle) counts as hard
+    return best;
+  }
+
+  /**
+   * A* path over cells (8 directions, no corner cutting).
+   * @param allowed optional filter on cells the path may enter (fog of war, order area)
+   * @param costAt optional extra cost per cell (crowding)
+   */
+  path(from: number, to: number, allowed?: (i: number) => boolean, costAt?: (i: number) => number, maxNodes = 6000, passSealed = false): number[] | null {
+    if (from === to) return [to];
+    const pe = (i: number, d: number) => this.passEdge(i, d) || (passSealed && this.doorOn(i, d) >= 0);
+    const sealedCost = (i: number, d: number) => (this.passEdge(i, d) ? 0 : 8);
+    const W = this.W;
+    const g = new Map<number, number>();
+    const came = new Map<number, number>();
+    const heap: [number, number][] = [];
+    const push = (f: number, i: number) => {
+      heap.push([f, i]);
+      let k = heap.length - 1;
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (heap[p]![0] <= heap[k]![0]) break;
+        [heap[p], heap[k]] = [heap[k]!, heap[p]!];
+        k = p;
+      }
+    };
+    const pop = (): [number, number] => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        let k = 0;
+        for (;;) {
+          const l = 2 * k + 1;
+          const r = l + 1;
+          let m = k;
+          if (l < heap.length && heap[l]![0] < heap[m]![0]) m = l;
+          if (r < heap.length && heap[r]![0] < heap[m]![0]) m = r;
+          if (m === k) break;
+          [heap[m], heap[k]] = [heap[k]!, heap[m]!];
+          k = m;
+        }
+      }
+      return top;
+    };
+    const tx = to % W;
+    const ty = Math.floor(to / W);
+    const h = (i: number) => {
+      const ax = Math.abs((i % W) - tx);
+      const ay = Math.abs(Math.floor(i / W) - ty);
+      return Math.max(ax, ay) + 0.41 * Math.min(ax, ay);
+    };
+    g.set(from, 0);
+    push(h(from), from);
+    let n = 0;
+    const ok = (j: number) => j >= 0 && !this.blocked[j] && (j === to || !allowed || allowed(j));
+    while (heap.length && n++ < maxNodes) {
+      const [, i] = pop();
+      if (i === to) {
+        const out = [i];
+        let c = i;
+        while (came.has(c)) {
+          c = came.get(c)!;
+          out.push(c);
+        }
+        return out.reverse();
+      }
+      const gi = g.get(i)!;
+      // orthogonal
+      for (let d = 0; d < 4; d++) {
+        const j = this.step(i, d);
+        if (!ok(j) || !pe(i, d)) continue;
+        const ng = gi + 1 + sealedCost(i, d) + (this.cover[j] === 1 ? 0.4 : 0) + (costAt ? costAt(j) : 0);
+        if (ng < (g.get(j) ?? Infinity)) {
+          g.set(j, ng);
+          came.set(j, i);
+          push(ng + h(j), j);
+        }
+      }
+      // diagonal: both orthogonal routes must be open
+      for (let d = 0; d < 4; d++) {
+        const d2 = (d + 1) % 4;
+        const a = this.step(i, d);
+        const b = this.step(i, d2);
+        if (!ok(a) || !ok(b)) continue;
+        if (!this.passEdge(i, d) || !this.passEdge(i, d2)) continue;
+        const j = this.step(a, d2);
+        if (!ok(j) || !this.passEdge(a, d2) || !this.passEdge(b, d)) continue;
+        const ng = gi + 1.414 + (this.cover[j] === 1 ? 0.4 : 0) + (costAt ? costAt(j) : 0);
+        if (ng < (g.get(j) ?? Infinity)) {
+          g.set(j, ng);
+          came.set(j, i);
+          push(ng + h(j), j);
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Open floor cells of a room (not blocked by fixtures). */
+  freeCells(r: number): number[] {
+    return this.rooms[r]!.cells.filter((c) => !this.blocked[c]);
+  }
+  key(i: number): string {
+    return K(i % this.W, Math.floor(i / this.W));
+  }
+}

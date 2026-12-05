@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HQ builder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: the base owner's planning console in Warlord of the Cosmos, terse and tactical
+   IDEA: an architect's light table: dealt room blocks snapped together on a glowing sensor grid
+   PICTURE: the live HQ itself, drawn with the accepted unit-chart vector style
+   COLOUR and TYPE: deep space ground, teal = your side, coral = AI side, white = modifiers; Chakra Petch + Inter
+   LAYOUT: thin title strip, control bar, then block set | build canvas | checklist and inspect */
+:root{color-scheme:dark;--bg:#060a0d;--panel:#0b1418;--line:#1c2d33;--ink:#d3e6e8;--mute:#86a2a8;--p:#3fe0b0;--e:#ff6b57;--w:#eaf6ff;--side:var(--p)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column;height:100dvh}
+h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.1}
+button,input,select{font:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+header{flex:none;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;padding:10px max(2vw,12px) 6px}
+header h1{font-size:clamp(24px,3vw,32px)}
+header p{margin:0;color:var(--mute);font-size:14px;max-width:80ch}
+</style>
+<header>
+  <h1>HQ builder</h1>
+  <p>Warlord of the Cosmos, L5 prototype v1.6 (repository build). You get the whole block set and 2 rerolls; grow the base inward from its entries. Sample content generated from the seed.</p>
+</header>
+
+<style>
+.bar{flex:none;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px max(2vw,12px);border-block:1px solid var(--line);background:rgba(6,10,13,.96);z-index:5}
+.grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.btn{color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 12px;cursor:pointer}
+.btn:hover{color:var(--ink);border-color:#2d454d}
+.btn[aria-pressed=true]{color:#03140f;background:var(--side);border-color:var(--side)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.go{color:#03140f;background:var(--side);border-color:var(--side);font-weight:500}
+.btn.go:disabled{background:var(--panel);color:var(--mute);border-color:var(--line);opacity:1}
+.btn:focus-visible,input:focus-visible{outline:2px solid var(--side);outline-offset:2px}
+.bar label{color:var(--mute);font-size:14px;display:flex;gap:6px;align-items:center}
+.bar input[type=number]{width:92px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 8px;font-size:16px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--side)}
+</style>
+<nav class="bar" aria-label="Builder controls">
+  <div class="grp" role="group" aria-label="Who builds"><button class="btn" id="mYou" aria-pressed="true">You build</button><button class="btn" id="mAI" aria-pressed="false">AI builds (Balanced)</button></div>
+  <div class="grp"><label>Seed <input id="seed" type="number" inputmode="numeric" min="1"></label><button class="btn" id="deal">New deal</button></div>
+  <div class="grp"><button class="btn" id="rot" title="Rotate the held block (R or right-click)">Rotate ⟳</button><button class="btn" id="fit">Fit view</button></div>
+  <label><input type="checkbox" id="names" checked> Names</label>
+  <label><input type="checkbox" id="glow" checked> Glow</label>
+</nav>
+
+<style>
+.wrap{flex:1;min-height:0;display:grid;grid-template-columns:270px minmax(0,1fr) 300px;grid-template-rows:minmax(0,1fr);gap:0}
+.pane{background:var(--panel);overflow:auto;overscroll-behavior:contain;padding:12px;min-height:0}
+#tray{border-right:1px solid var(--line);position:relative}#side{border-left:1px solid var(--line)}
+.pane h2{font-size:17px;margin:2px 0 8px;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.pane h2 small{font:500 13px Inter,sans-serif;color:var(--mute)}
+.stage{position:relative;background:#071217;overflow:hidden;touch-action:none}
+.stage canvas{display:block;position:absolute;inset:0;width:100%;height:100%}
+.hint{position:absolute;left:10px;bottom:10px;right:10px;pointer-events:none;font-size:13px;color:var(--mute);text-shadow:0 1px 2px #000}
+.hint b{color:var(--w);font-weight:500}
+.why{position:absolute;pointer-events:none;background:rgba(9,17,21,.95);border:1px solid #2a434a;border-radius:6px;padding:4px 8px;font-size:13px;color:var(--w);display:none;max-width:280px}
+@media (max-width:1100px){body{overflow:auto;height:auto;display:block}.wrap{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto;height:auto}.bar{position:sticky;top:0}.stage{grid-column:1/-1;order:-1;height:62vh;min-height:420px}#tray,#side{border:0;border-top:1px solid var(--line);max-height:none}}
+@media (max-width:640px){.wrap{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main class="wrap">
+  <aside class="pane" id="tray" aria-label="Block set">
+    <h2>Block set <small id="left"></small></h2>
+    <div class="grp" style="margin-bottom:10px"><button class="btn" id="reroll" disabled>Reroll marked</button><span id="rrLeft" style="color:var(--mute);font-size:13px"></span></div>
+    <div class="chips" id="chips" role="navigation" aria-label="Jump to category"></div>
+    <div id="cards"></div>
+  </aside>
+  <div class="stage" id="stage"><div class="why" id="why"></div><div class="hint" id="hint"></div></div>
+  <aside class="pane" id="side" aria-label="Checklist and inspector">
+    <h2>Checklist</h2>
+    <ul id="checks" class="checks"></ul>
+    <button class="btn go" id="confirm" disabled style="width:100%;margin:6px 0 4px">Confirm HQ</button>
+    <div id="done" class="done" hidden></div>
+    <h2 style="margin-top:18px">Inspect</h2>
+    <div id="insp" class="insp"></div>
+    <details class="rules"><summary>Building rules</summary><p>Start with an entry. Every other block must share at least 2 cells of wall (one door) with a placed block. Rooms touching each other get a door automatically, unless both also touch a corridor or connector; then the door is optional. A room touching two or more corridors or connectors lets you choose which of those connections to keep (at least one). Optional doors have white hinges: click to open or close. The HQ must fit inside a 60 × 44-cell plot. There must be at least 6 rooms on the way from one entry to the other, and the two gates must be at least 16 cells apart. Entry gates must open to the outside. The command room must end up at least 4 doors from every entry. All blocks must be used. The generator powers the whole HQ.</p></details>
+  </aside>
+</main>
+
+<style>
+#cards{display:grid;gap:8px}
+.card{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;align-items:center;background:#08111a;border:1px solid var(--line);border-radius:8px;padding:6px;cursor:pointer}
+.card:hover,.card.held{border-color:var(--side)}
+.card canvas{width:64px;height:64px;display:block;border-radius:4px;background:#071217}
+.card b{display:block;font-weight:500;font-size:14px;line-height:1.25}
+.card span{display:block;color:var(--mute);font-size:12.5px;line-height:1.35}
+.card em{font-style:normal;color:var(--w)}
+.card label{display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--mute);margin-top:3px;width:max-content}
+.cat{font:500 12.5px Inter,sans-serif;color:var(--mute);margin:8px 0 -2px;scroll-margin-top:64px}
+.chips{position:sticky;top:-12px;z-index:2;background:var(--panel);display:flex;flex-wrap:wrap;gap:4px;padding:6px 0 8px;margin-bottom:2px}
+.chips button{min-height:32px;padding:0 9px;font-size:13px}
+.checks{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14px}
+.checks li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:6px;align-items:baseline}
+.checks li i{font-style:normal;color:var(--e)}.checks li.ok i{color:var(--side)}
+.checks li small{color:var(--mute)}
+.insp{font-size:14px;color:var(--mute)}
+.insp b{color:var(--ink);font-weight:500}.insp em{color:var(--w);font-style:normal}
+.insp ul{margin:4px 0 8px;padding-left:18px}
+.done{background:#08111a;border:1px solid var(--side);border-radius:8px;padding:10px;font-size:14px}
+.done textarea{width:100%;height:90px;background:#050a0d;color:var(--mute);border:1px solid var(--line);border-radius:6px;font:12px ui-monospace,monospace;margin-top:6px}
+.rules{margin-top:18px;border-top:1px solid var(--line);padding-top:10px;font-size:13.5px;color:var(--mute)}
+.rules summary{cursor:pointer;color:var(--ink);font:600 16px 'Chakra Petch',system-ui,sans-serif;min-height:32px}
+.rules p{margin:6px 0 0}
+</style>
+
+<script type="module" src="./main.js"></script>
+</body></html>

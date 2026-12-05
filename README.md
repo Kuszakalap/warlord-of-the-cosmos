@@ -19,6 +19,8 @@ npm run build      # builds each app into dist/<app>/ (publishable as a claude.a
 | App | Owner | What it is |
 |---|---|---|
 | `apps/unit-chart/` | compass | Legacy template: the Unit recognition chart v2 (part drawings for every unit type). |
+| `apps/hq-builder/` | L5 | HQ builder: deal, rerolls, placement rules, Balanced AI builder, layout export for the battle. |
+| `apps/soldier-chart/` | L5 | Soldier recognition chart: bodies, ten armours, weapon forms, damage marks, tools, back items. |
 
 ## Stack
 

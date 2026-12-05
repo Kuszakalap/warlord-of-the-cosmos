@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Soldier recognition chart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: field manual of a mercenary general's tactical console, soldier edition
+   IDEA: the recognition chart troops learn enemy loadouts from, now with armour and damage types
+   PICTURE: the generated soldiers themselves, glowing on sensor grids, at card size and at real HQ size
+   COLOUR and TYPE: deep space ground, teal = player, coral = enemy, white = damage marks; Chakra Petch + Inter
+   LAYOUT: title, sticky control strip, then cards / armour sheet / parts / HQ scale view, reading key last */
+:root{color-scheme:dark;--bg:#060a0d;--panel:#0b1418;--line:#1c2d33;--ink:#d3e6e8;--mute:#86a2a8;--p:#3fe0b0;--e:#ff6b57;--w:#eaf6ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.1}
+.band{padding:clamp(18px,3vw,36px) max(4vw,16px)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+header h1{font-size:clamp(28px,4.5vw,44px);text-wrap:balance}
+header p{margin:8px 0 0;color:var(--mute);max-width:78ch}
+header b{color:var(--ink);font-weight:500}
+</style>
+<header class="band">
+  <h1>Soldier recognition chart</h1>
+  <p>Warlord of the Cosmos, L5 soldier pieces v1.2 (repository build): six bodies, ten armours, weapon forms with five damage types, tools and back items. Every soldier is assembled in code from parts; the numbers are the <b>draft v0 unit model</b>. Units face up. Sample units are generated from the seed.</p>
+</header>
+
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px max(4vw,16px);position:sticky;top:0;z-index:5;background:rgba(6,10,13,.95);border-block:1px solid var(--line)}
+.grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.grp[hidden],label[hidden]{display:none}
+button{font:500 14px Inter,system-ui,sans-serif;color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 12px;cursor:pointer}
+button:hover{color:var(--ink);border-color:#2d454d}
+button[aria-pressed=true]{color:#03140f;background:var(--p);border-color:var(--p)}
+#fac button[data-f=enemy][aria-pressed=true]{background:var(--e);border-color:var(--e);color:#1d0703}
+button:focus-visible,input:focus-visible{outline:2px solid var(--p);outline-offset:2px}
+label{color:var(--mute);font-size:14px;display:flex;gap:6px;align-items:center}
+input[type=number]{width:96px;font:16px Inter,system-ui,sans-serif;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 8px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--p)}
+input[type=range]{accent-color:var(--p);width:140px}
+</style>
+<nav class="bar" aria-label="Controls">
+  <div class="grp" id="views"><button data-v="soldiers">Soldiers</button><button data-v="armour">Armour</button><button data-v="parts">Parts</button><button data-v="hq">In the HQ</button></div>
+  <div class="grp"><button id="reroll">Reroll</button><label>Seed <input id="seed" type="number" inputmode="numeric" min="1"></label></div>
+  <div class="grp" id="fac"><button data-f="player">Player</button><button data-f="enemy">Enemy</button></div>
+  <label><input type="checkbox" id="glow" checked> Glow</label>
+  <label id="zoomL" hidden>Zoom <input type="range" id="zoom" min="0.5" max="3" step="0.05" value="2"></label>
+</nav>
+
+<style>
+.row{padding:20px max(4vw,16px) 6px}
+.row h2{font-size:22px;margin-bottom:4px}
+.row .sub{color:var(--mute);font-size:13.5px;margin:0 0 12px;max-width:90ch}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px;position:relative}
+.card canvas.big{width:100%;aspect-ratio:1;display:block;border-radius:6px}
+.card canvas.real{position:absolute;right:12px;top:12px;width:44px;height:44px;border:1px solid #23383f;border-radius:4px}
+.d{font-size:12.5px;color:var(--mute);margin-top:7px;line-height:1.45}
+.d b{color:var(--ink);font-weight:500}
+.d em{color:var(--w);font-style:normal}
+.d i{color:var(--p);font-style:normal}
+.d .st{display:block;margin-top:4px;color:var(--ink);font-variant-numeric:tabular-nums}
+.bw{position:relative;margin:16px max(4vw,16px) 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bw canvas{display:block;width:100%;height:clamp(380px,64vh,700px)}
+.tip{position:absolute;pointer-events:none;background:rgba(9,17,21,.96);border:1px solid #2a434a;padding:7px 9px;border-radius:6px;max-width:280px;display:none}
+.note{color:var(--mute);font-size:14px;margin:10px max(4vw,16px) 0;max-width:86ch}
+table.mx{border-collapse:collapse;font-size:13.5px;margin:4px 0 6px;font-variant-numeric:tabular-nums}
+table.mx th,table.mx td{border-bottom:1px solid var(--line);padding:5px 9px;text-align:right;white-space:nowrap}
+table.mx th:first-child,table.mx td:first-child{text-align:left}
+table.mx th{color:var(--mute);font-weight:500}
+table.mx td.s{color:var(--p);font-weight:500}table.mx td.w{color:var(--e);font-weight:500}
+.scroll{overflow-x:auto}
+</style>
+<main id="out"></main>
+
+<style>
+.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px 28px;margin-top:14px}
+.key div{border-top:1px solid var(--line);padding-top:8px;font-size:14px;color:var(--mute)}
+.key b{display:block;color:var(--ink);font-weight:500;font-size:15px}
+footer{color:var(--mute);font-size:13px}
+</style>
+<section class="band" aria-labelledby="kh">
+  <h2 id="kh" style="font-size:26px">How to read a soldier</h2>
+  <div class="key">
+    <div><b>Body shape = body piece</b>Light trooper (oval), armoured trooper (shoulder pads), heavy suit (hexagon), synth (pointed, single eye), infiltrator (slim, hooded), engineer rig (pouches on the belt).</div>
+    <div><b>Outer outline = what the armour stops</b>Double line: kinetic. Glints: laser. Tiles: plasma. Dots: ion. Arc in front: explosive.</div>
+    <div><b>Outline colour = variant</b>Grey: composite plate, prism plating, thermal ceramic, grounding lattice, blast gel. Light blue: impact gel, reflective weave, cryo jacket, insulated mesh, barrier field. The same on both sides.</div>
+    <div><b>Hand shape = weapon form or tool</b>Long thin barrel = range; wide nozzle = projector; tube = launcher; triple barrels across the chest = heavy gun (two-handed).</div>
+    <div><b>White muzzle mark = damage type</b>Chevron: kinetic. Ray and dot: laser. Three dots: plasma. Zigzag: ion. Burst star: explosive.</div>
+    <div><b>Back item sits behind the body</b>Jetpack, exoskeleton frame, comms aerial, drone, shield emitter, rebreather canisters, med pack.</div>
+    <div><b>Dashed and faded = stealth field</b>Only seen within 3 cells unless by a scanner or a checkpoint.</div>
+    <div><b>Body colour = side</b>Teal is you, coral is the enemy. The only other colours are the two fixed armour colours and white for damage marks.</div>
+  </div>
+</section>
+<footer class="band">Prototype for the L5 HQ battle conversation. Plain Canvas 2D through the same backend-neutral drawing API as the HQ builder's PixiJS renderer, so every part ports directly. Numbers are draft v0 (spec/03) and will change with playtesting.</footer>
+
+<script type="module" src="./main.js"></script>
+</body></html>

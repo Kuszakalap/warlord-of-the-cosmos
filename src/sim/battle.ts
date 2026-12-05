@@ -30,7 +30,7 @@ import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '1.5';
+export const SIM_VERSION = '1.6';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -53,13 +53,16 @@ export type OrderKind =
   | 'retreat'
   | 'fallback'
   | 'regroup'
-  | 'stop';
+  | 'stop'
+  | 'breach';
 export interface Order {
   kind: OrderKind;
   room?: number;
   rooms?: number[];
   group?: number;
   action?: ActionKey;
+  /** Breach orders: the door to force (D105). */
+  door?: number;
 }
 export const ORDER_NAME: Record<OrderKind, string> = {
   move: 'Move to',
@@ -78,6 +81,7 @@ export const ORDER_NAME: Record<OrderKind, string> = {
   fallback: 'Fall back',
   regroup: 'Regroup',
   stop: 'Stop',
+  breach: 'Breach door',
 };
 export type GroupState = 'idle' | 'moving' | 'fighting' | 'channelling' | 'holding' | 'done' | 'blocked';
 
@@ -272,7 +276,7 @@ export class Battle {
   /** Steps completed. */
   tickN = 0;
   /** Recent damage dealt, for floating numbers (v1.5): amount after armour and shields. */
-  hits: { x: number; y: number; a: number; type: DmgType; t: number; side: Side; target: number }[] = [];
+  hits: { x: number; y: number; a: number; type: DmgType; t: number; side: Side; target: number; group: number; mult: number }[] = [];
   /** AI hooks called every tick for AI-controlled sides. */
   ai: Partial<Record<Side, (b: Battle) => void>> = {};
   private visT = 0;
@@ -577,7 +581,7 @@ export class Battle {
       u.phaseT = 0;
       u.posT = 0;
       u.fallingBack = false;
-      if (u.channel?.kind === 'action') u.channel = null;
+      if (u.channel?.kind === 'action' || u.channel?.kind === 'breach') u.channel = null;
     }
   }
   private resolveRoom(g: Group, o: Order): number {
@@ -609,6 +613,8 @@ export class Battle {
         return this.groupRoom(g);
       case 'retreat':
         return o.room !== undefined && this.map.entryRooms.includes(o.room) ? o.room : this.nearestEntry(g);
+      case 'breach':
+        return this.breachSide(g, o.door ?? -1);
       default:
         return this.groupRoom(g);
     }
@@ -635,20 +641,63 @@ export class Battle {
     if (best < 0) g.reason = this.discovered[M.coreRoom] ? 'no open way to the command room' : 'no open way forward';
     return best >= 0 ? best : this.groupRoom(g);
   }
-  /** Rooms the group can walk to through doors it can pass (sealed doors only with a breaching tool). */
+  /** The room on the group's side of a door (-1 = outside, for an entry gate). */
+  breachSide(g: Group, door: number): number {
+    const D = this.map.doors[door];
+    if (!D) return this.groupRoom(g);
+    const here = this.groupRoom(g);
+    if (D.gate) return here < 0 ? -1 : D.a;
+    const reach = this.reachableRooms(g);
+    if (reach.has(D.a) && !reach.has(D.b)) return D.a;
+    if (reach.has(D.b) && !reach.has(D.a)) return D.b;
+    return here === D.b ? D.b : D.a;
+  }
+  /** The closed door a pushing group should breach next: from ground it can reach, into the deepest unknown or toward the core. */
+  frontierDoor(g: Group, toward = -1): number {
+    const M = this.map;
+    const reach = this.reachableRooms(g);
+    const outside = this.groupRoom(g) < 0;
+    const fromEnt = M.roomDist(M.entryRooms);
+    const c = this.groupCentre(g);
+    let best = -1;
+    let bs = -Infinity;
+    for (const D of M.doors) {
+      if (doorOpen(D.state)) continue;
+      let from: number;
+      let to: number;
+      if (D.gate) {
+        if (!outside) continue;
+        from = -1;
+        to = D.a;
+      } else if (reach.has(D.a) && !reach.has(D.b)) [from, to] = [D.a, D.b];
+      else if (reach.has(D.b) && !reach.has(D.a)) [from, to] = [D.b, D.a];
+      else continue;
+      if (!this.canEnterRoom(g.side, to)) continue;
+      const mx = (D.p0[0] + D.p1[0]) / 2;
+      const my = (D.p0[1] + D.p1[1]) / 2;
+      let sc = -dist(c, { x: mx, y: my }) * 0.15 + (this.discovered[to] ? 0 : 2) + (fromEnt[to] ?? 0) * 1.5 + this.rng() * 0.2;
+      if (toward >= 0) sc = -(M.roomDist([toward])[to] ?? 99) * 5 - dist(c, { x: mx, y: my }) * 0.1;
+      else if (this.discovered[M.coreRoom]) sc -= (M.coreDist[to] ?? 9) * 3;
+      if (D.state === 'sealed') sc -= 3;
+      void from;
+      if (sc > bs) [best, bs] = [D.idx, sc];
+    }
+    return best;
+  }
+  /** Rooms the group can walk to through doors it can pass (attackers: open doors only). */
   reachableRooms(g: Group): Set<number> {
     const M = this.map;
     const start = this.groupRoom(g);
     const out = new Set<number>();
-    const q = start >= 0 ? [start] : [...M.entryRooms];
+    const q = start >= 0 ? [start] : M.entryRooms.filter((e) => g.side === 'att' && doorOpen(M.doors[M.rooms[e]!.gate]?.state ?? 'locked'));
     q.forEach((r) => out.add(r));
     while (q.length) {
       const r = q.shift()!;
       if (!this.canEnterRoom(g.side, r)) continue;
       for (const di of M.rooms[r]!.doors) {
         const D = M.doors[di]!;
-        // attackers can breach any door (D92); defenders pass locked ones but not sealed ones
-        if (g.side === 'def' && D.state === 'sealed') continue;
+        // attackers pass only open doors (they breach when ordered, D105); defenders pass locked ones but not sealed ones
+        if (g.side === 'def' ? D.state === 'sealed' : !doorOpen(D.state)) continue;
         const n = D.a === r ? D.b : D.a;
         if (n < 0 || out.has(n) || !this.canEnterRoom(g.side, n)) continue;
         out.add(n);
@@ -839,9 +888,18 @@ export class Battle {
         if (inRoom >= m.length * 0.6 && !enemiesInRoom) done({ kind: 'hold', room: g.room });
         break;
       case 'push':
-        if (g.state === 'blocked' || (g.room !== this.map.coreRoom && (this.discovered[g.room] || inRoom > 0))) {
+        if (g.state === 'blocked' || (g.room !== this.map.coreRoom && (this.discovered[g.room] || inRoom > 0)) || g.room < 0) {
           g.room = this.pushTarget(g);
           g.slots.clear();
+          // nothing open ahead: Push breaches the next door itself (D105: only Push and an explicit breach order force doors)
+          if (g.side === 'att' && (g.room === this.groupRoom(g) || g.room < 0) && !(g.room === this.map.coreRoom)) {
+            const door = this.frontierDoor(g);
+            if (door >= 0) {
+              g.queue.unshift({ kind: 'push' });
+              this.startOrder(g, { kind: 'breach', door });
+              break;
+            }
+          }
         }
         if (g.room === this.map.coreRoom && inRoom >= Math.min(2, m.length)) done({ kind: 'seize', room: g.room });
         break;
@@ -897,7 +955,40 @@ export class Battle {
         this.actionGroupTick(g, m, enemiesInRoom, done);
         break;
       case 'retreat':
+        // a relocked door between us and the exit: retreating groups force it (like Push, D105)
+        if (g.side === 'att' && m.some((u) => u.waitT > 2) && this.groupRoom(g) >= 0) {
+          const exitRoom = this.map.rooms[g.room];
+          const gate = exitRoom && exitRoom.gate >= 0 ? this.map.doors[exitRoom.gate] : undefined;
+          const door = !this.reachableRooms(g).has(g.room) ? this.frontierDoor(g, g.room) : gate && !doorOpen(gate.state) ? exitRoom!.gate : -1;
+          if (door >= 0) {
+            g.queue.unshift({ kind: 'retreat', room: g.room });
+            this.startOrder(g, { kind: 'breach', door });
+          }
+        }
         break;
+      case 'breach': {
+        const D = this.map.doors[o.door ?? -1];
+        if (!D || doorOpen(D.state)) {
+          done(g.room >= 0 ? { kind: 'hold', room: g.room } : { kind: 'stop' });
+          break;
+        }
+        // the door's near side must still be reachable (doors can be relocked behind us)
+        const sideOk = g.room < 0 ? this.groupRoom(g) < 0 || D.gate : this.reachableRooms(g).has(g.room);
+        if (!sideOk) {
+          if (g.queue[0]?.kind === 'push') done();
+          else g.reason = 'cannot reach that door: locked doors in between';
+          break;
+        }
+        const actor = this.units[g.actor];
+        if (!actor || !actor.alive) {
+          const tool = m.filter((u) => toolOf(u.lo) === 'breacher');
+          const pool = tool.length ? tool : m;
+          const near = pool.slice().sort((a, b) => (BODIES[b.lo.body].toolSpeed ?? 1) - (BODIES[a.lo.body].toolSpeed ?? 1) || dist(a, { x: D.p0[0], y: D.p0[1] }) - dist(b, { x: D.p0[0], y: D.p0[1] }))[0];
+          g.actor = near ? near.id : -1;
+        }
+        g.reason = '';
+        break;
+      }
       default:
         break;
     }
@@ -1151,6 +1242,10 @@ export class Battle {
         return;
       }
     }
+    if (g.order?.kind === 'breach' && g.actor === u.id && !u.vis.length) {
+      this.breachTick(u, g);
+      return;
+    }
     u.posT -= 0.3;
     if (u.posT <= 0 || u.goal < 0) {
       u.posT = 1.0 + this.rng() * 0.3;
@@ -1170,9 +1265,12 @@ export class Battle {
     const mode = s.target === 'auto' ? (w && ((FORMS[w.k] as Form).splash || (FORMS[w.k] as Form).cone) ? 'clusters' : 'auto') : s.target;
     let best = -1;
     let bs = -Infinity;
+    const sr = this.splashOf(u);
     for (const e of cands) {
       const d = dist(u, e);
       let sc = -d * 0.08 - (d > maxR ? 5 : 0);
+      // splash weapons skip targets standing next to a friend (or next to the shooter)
+      if (sr > 0.3 && this.units.some((a) => a.alive && a.side === u.side && !a.retreated && Math.hypot(a.x - e.x, a.y - e.y) <= sr + 0.3)) sc -= 6;
       if (e.kind === 'turret') sc -= 0.8;
       const myType = w?.dmg ?? 'kinetic';
       const match = e.kind === 'soldier' ? thru(e.lo.armour, myType) : 1;
@@ -1274,6 +1372,20 @@ export class Battle {
       return;
     }
     const enemies = u.vis.map((i) => this.units[i]!).filter((e) => e.alive);
+    // enemies in the same room are heard even when pillars or shelves hide them: go and find them
+    if (!enemies.length) {
+      const here = this.roomOf(u);
+      const heard = here >= 0 ? this.units.filter((e) => e.alive && !e.retreated && e.side !== u.side && e.kind === 'soldier' && this.roomOf(e) === here) : [];
+      if (heard.length) {
+        // close in until they show up (stealth fields only hide beyond 3 cells)
+        const near = heard.sort((p, q) => dist(u, p) - dist(u, q))[0]!;
+        const cell = this.cellToward(u, near, 2.5);
+        if (cell >= 0) {
+          this.setGoal(u, cell);
+          return;
+        }
+      }
+    }
     const engaged = enemies.length > 0 && !(o?.kind === 'move' && s.pursuit === 'room' && this.roomOf(u) !== g.room && enemies.every((e) => this.roomOf(e) !== this.roomOf(u)));
     if (engaged || u.fallingBack) {
       const cell = this.combatCell(u, s, g, enemies);
@@ -1331,6 +1443,7 @@ export class Battle {
     const mates = this.members(g).filter((a) => a !== u);
     const centre = this.groupCentre(g);
     const curD = tg ? dist(u, tg) : 0;
+    const splashR = this.splashOf(u);
     let best = -1;
     let bs = -Infinity;
     for (let y = cy - R; y <= cy + R; y++)
@@ -1348,6 +1461,7 @@ export class Battle {
         let sc = -travel * 0.18;
         if (tg) {
           const d = Math.hypot(px - tg.x, py - tg.y);
+          if (splashR > 0.3 && d < splashR + 1.5) sc -= (splashR + 1.5 - d) * 2;
           if (u.fallingBack) sc += d * 0.5;
           else {
             if (d < lo) sc -= (lo - d) * (s.closer === 'back' ? 1.2 : s.closer === 'hold' ? 0.3 : 0.6);
@@ -1460,7 +1574,7 @@ export class Battle {
       u.path = [];
       u.waitT += 1;
       u.posT = 2;
-      g.reason = 'no route';
+      g.reason = u.side === 'att' ? 'locked door in the way: drop the group on the door to breach it' : 'no route';
       return;
     }
     u.path = p;
@@ -1490,27 +1604,14 @@ export class Battle {
     }
     const next = u.path[u.pathI]!;
     const cur = M.cellAt(u.x, u.y);
-    // a closed door on the way (D92): defenders pass locked doors; attackers breach (anyone can, breaching tools are faster)
+    // a closed door on the way: wait (attackers breach only when ordered, D105; defenders pass locked doors)
     if (cur !== next) {
       const door = this.doorBetween(cur, next);
       const D = door >= 0 ? M.doors[door]! : null;
       if (D && !doorOpen(D.state) && !(u.side === 'def' && D.state === 'locked')) {
-        if (u.side === 'def') {
-          u.waitT += dt;
-          g.reason = 'sealed door';
-          return;
-        }
-        const breaker = this.units[D.breaker];
-        const busy = breaker && breaker !== u && breaker.alive && breaker.channel?.door === door;
-        // wait for the group's breaching tool if it is close, rather than force the door slowly
-        const tool = this.members(g).find((m) => m !== u && toolOf(m.lo) === 'breacher' && dist(m, u) < 6);
-        if (busy || (tool && toolOf(u.lo) !== 'breacher')) {
-          u.waitT += dt;
-          g.reason = 'breaching a door';
-          return;
-        }
-        D.breaker = u.id;
-        u.channel = { kind: 'breach', door, prog: 0, need: this.breachTime(u, door) };
+        u.waitT += dt;
+        g.reason = u.side === 'def' ? 'sealed door' : 'locked door: drop the group on it to breach';
+        u.path = [];
         return;
       }
     }
@@ -1536,6 +1637,24 @@ export class Battle {
     if (!canShoot) u.face = Math.atan2(dy, dx);
     u.moving = true;
     u.waitT = 0;
+  }
+  /** The group's breacher walks to the door and forces it (D105). */
+  private breachTick(u: Unit, g: Group): void {
+    const M = this.map;
+    const D = M.doors[g.order?.door ?? -1];
+    if (!D || doorOpen(D.state) || u.channel) return;
+    const side = g.room;
+    const cells = D.gate ? (side < 0 ? D.cellsB : D.cellsA) : side === D.b ? D.cellsB : D.cellsA;
+    const here = M.cellAt(u.x, u.y);
+    if (cells.includes(here)) {
+      const busy = this.units[D.breaker];
+      if (busy && busy !== u && busy.alive && busy.channel?.door === D.idx) return;
+      D.breaker = u.id;
+      u.channel = { kind: 'breach', door: D.idx, prog: 0, need: this.breachTime(u, D.idx) };
+      return;
+    }
+    const target = cells.slice().sort((a, b) => dist(u, { x: M.cx(a), y: M.cy(a) }) - dist(u, { x: M.cx(b), y: M.cy(b) }))[0];
+    if (target !== undefined) this.setGoal(u, target);
   }
   /** Breaching time (D92): anyone 10 s, breaching tool 4 s (and it destroys the door); sealed or blast doors ×2, Reinforced ×2. */
   breachTime(u: Unit, door: number): number {
@@ -1605,6 +1724,14 @@ export class Battle {
   }
 
   /* ---------- combat (spec/03 §4.3) ---------- */
+  /** Splash radius of the unit's current weapon (0 for none). */
+  private splashOf(u: Unit): number {
+    const w = u.weapons[u.wi];
+    if (!w) return 0;
+    const F: Form = u.kind === 'turret' ? TURRET_FORM : FORMS[w.k];
+    const n = (w.dmg === 'explosive' ? 1 : 0) + (F.splash ?? 0);
+    return n ? Math.min(2.2, n * 0.9 + 0.2) : 0;
+  }
   private fire(u: Unit, dt: number): void {
     const tg = this.units[u.target];
     if (!tg || !tg.alive || tg.retreated || u.swapT > 0) return;
@@ -1626,7 +1753,14 @@ export class Battle {
     }
     if (u.cd > 0) return;
     const splashR = Math.min(2.2, ((w.dmg === 'explosive' ? 1 : 0) + (F.splash ?? 0)) * 0.9 + 0.2);
-    if (splashR > 0.3 && this.units.some((a) => a.alive && a.side === u.side && !a.retreated && Math.hypot(a.x - tg.x, a.y - tg.y) <= splashR + 0.3)) return;
+    if (splashR > 0.3 && this.units.some((a) => a.alive && a.side === u.side && !a.retreated && Math.hypot(a.x - tg.x, a.y - tg.y) <= splashR + 0.3)) {
+      // too close to fire safely: strike with the weapon's butt instead
+      if (d <= 1.6 && u.kind === 'soldier') {
+        u.cd = 1;
+        if (this.rng() < 0.7) this.damage(tg, 8, 'kinetic', u);
+      }
+      return;
+    }
     u.cd = 1 / F.rate;
     u.revealT = 2;
     const type = w.dmg;
@@ -1711,7 +1845,10 @@ export class Battle {
       a -= toShield / (type === 'ion' ? 2 : 1);
     }
     e.hp -= a;
-    if (src && !dot) this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * (e.kind === 'soldier' ? thru(e.lo.armour, type) : 1), type, t: this.t, side: src.side, target: e.id });
+    if (src && !dot) {
+      const m = e.kind === 'soldier' ? thru(e.lo.armour, type) : 1;
+      this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * m, type, t: this.t, side: src.side, target: e.id, group: src.group, mult: m });
+    }
     if (!dot && type === 'plasma') {
       e.burnT = 3;
       e.burnDps = Math.max(e.burnDps * (e.burnT > 0 ? 1 : 0), amount * ((DMG_INFO.plasma.burn ?? 0) / DMG_INFO.plasma.raw));

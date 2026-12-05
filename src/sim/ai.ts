@@ -34,18 +34,19 @@ export function attackerAI(): (b: Battle) => void {
     for (const g of gs) {
       const m = b.members(g);
       // side objectives once their rooms are known
-      if (gen && b.power && b.discovered[gen.idx] && (sabotageBy < 0 || !b.members(b.groups[sabotageBy]!).length) && m.length >= 2 && !g.pending) {
+      if (gen && b.power && b.discovered[gen.idx] && b.reachableRooms(g).has(gen.idx) && (sabotageBy < 0 || !b.members(b.groups[sabotageBy]!).length) && m.length >= 2 && !g.pending) {
         sabotageBy = g.id;
         b.issue(g.id, { kind: 'action', room: gen.idx, action: 'sabotage' });
         b.issue(g.id, { kind: 'push' }, true);
         continue;
       }
-      if (sec && b.power && b.hackT <= 0 && b.discovered[sec.idx] && hackBy < 0 && m.some((u) => toolOf(u.lo) === 'hacker') && !g.pending) {
+      if (sec && b.power && b.hackT <= 0 && b.discovered[sec.idx] && b.reachableRooms(g).has(sec.idx) && hackBy < 0 && m.some((u) => toolOf(u.lo) === 'hacker') && !g.pending) {
         hackBy = g.id;
         b.issue(g.id, { kind: 'action', room: sec.idx, action: 'hack' });
         b.issue(g.id, { kind: 'push' }, true);
         continue;
       }
+      if ((g.id === sabotageBy || g.id === hackBy) && g.order?.kind === 'action' && g.state === 'blocked') { b.issue(g.id, { kind: 'push' }); continue; }
       if (g.id === sabotageBy && g.order?.kind === 'action') continue;
       if (g.id === hackBy && g.order?.kind === 'action') continue;
       if (!g.order && !g.pending) b.issue(g.id, { kind: 'push' });

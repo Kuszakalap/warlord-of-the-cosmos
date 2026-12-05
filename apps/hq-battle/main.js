@@ -8,7 +8,7 @@ import { drawBlock } from '@/render/art/hqArt';
 import { BattleMap, MARGIN } from '@/sim/map';
 import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION } from '@/sim/battle';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
@@ -325,6 +325,7 @@ function orderText(g, o) {
   if (!o) return 'no order';
   let t = ORDER_NAME[o.kind];
   if (o.kind === 'action') t = ACTIONS[o.action].n;
+  if (o.kind === 'breach') return t + ' (' + doorName(o.door) + ')';
   if (o.room !== undefined && o.room >= 0 && !['push', 'defend', 'retreat'].includes(o.kind)) t += ' → ' + B.map.rooms[o.room].name;
   if (o.group !== undefined) { const tg = B.groups[o.group]; t += ' → ' + (tg.side === S.side ? tg.name : 'enemy group'); }
   return t;
@@ -409,7 +410,7 @@ function renderInspect() {
         const state = !u.alive ? 'down' : u.retreated ? 'left the HQ' : u.channel ? (u.channel.kind === 'heal' ? 'healing' : u.channel.kind === 'breach' ? 'breaching' : 'working') : u.fallingBack ? 'falling back' : u.target >= 0 ? 'firing' : u.path.length > u.pathI ? 'moving' : 'in position';
         return `<div class="u"><b>${esc(u.name)}</b> · ${u.alive ? Math.ceil(u.hp) + ' HP' : '—'} · ${esc(state)}<br>${w ? esc(FORMS[w.k].n) + ' ' + esc(DMG_INFO[w.dmg].n) : ''} · ${esc(u.plan.name)}${ph}<br><span style="font-size:11.5px">${esc(planSummary(u.plan))} · cover ${esc(u.s.cover)} · ${esc(u.s.place)}</span></div>`;
       }).join('');
-    } else html = '<p class="mute" style="font-size:13.5px"><b>Drag a group\'s icon</b> to the room it should go to (an undiscovered room = discover it; a room with enemies = clear it), onto an enemy to attack, or outside the HQ to retreat through the nearest entrance. Hold Shift while dropping to queue. Groups do room actions on their own when needed; set a group to manual on its card, then click its icon for the buttons. Attackers must breach every door: anyone can, a breaching tool is faster and destroys the door; forced doors can be relocked from the security office.</p>';
+    } else html = '<p class="mute" style="font-size:13.5px"><b>Drag a group\'s icon</b> to the room it should go to (an undiscovered room = discover it; a room with enemies = clear it), onto an enemy to attack, or outside the HQ to retreat through the nearest entrance. Hold Shift while dropping to queue. Groups do room actions on their own when needed; set a group to manual on its card, then click its icon for the buttons. Attackers must breach every door: <b>drop the group\'s icon on the door itself</b> to force it (Push also breaches on its own). Anyone can breach; a breaching tool is faster and destroys the door; forced doors can be relocked from the security office. Damage labels show the shooter\'s group colour, the damage, and how well it went through the armour (×1.3 green = strong, ×0.7 red = resisted).</p>';
   }
   if (html !== inspSig) { inspSig = html; $('insp').innerHTML = html; }
 }
@@ -510,6 +511,31 @@ function bindStage() {
   bindTokens();
 }
 function local(e) { const r = $('stage').getBoundingClientRect(); return { sx: e.clientX - r.left, sy: e.clientY - r.top }; }
+/** Door names for the player: "Main gate" or "Barracks / Corridor". Unknown rooms stay unnamed. */
+function doorName(di) {
+  const D = B.map.doors[di];
+  if (!D) return 'door';
+  const nm = (r) => (r < 0 ? 'outside' : S.side === 'def' || B.discovered[r] ? B.map.rooms[r].name : 'unknown room');
+  if (D.gate) return S.side === 'def' || B.discovered[D.a] ? B.map.rooms[D.a].name + ' entrance' : 'an entrance';
+  return nm(D.a) + ' / ' + nm(D.b);
+}
+/** The closed door under the cursor that this side may order breached, or -1 (D105: drop the group on the door). */
+function doorAt(p) {
+  if (S.side !== 'att') return -1;
+  const M = B.map;
+  let best = -1, bd = 0.85;
+  for (const D of M.doors) {
+    if (D.state === 'breached' || D.state === 'destroyed') continue;
+    // only doors the attackers know about: entrances and doors of rooms they have entered
+    if (!D.gate && !B.discovered[D.a] && !B.discovered[D.b]) continue;
+    const [x0, y0] = D.p0, [x1, y1] = D.p1;
+    const L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - x0) * (x1 - x0) + (p.y - y0) * (y1 - y0)) / L2));
+    const d = Math.hypot(p.x - (x0 + t * (x1 - x0)), p.y - (y0 + t * (y1 - y0)));
+    if (d < bd) { bd = d; best = D.idx; }
+  }
+  return best;
+}
 function pickAt(e) {
   const { sx, sy } = local(e);
   const p = view.toCell(sx, sy);
@@ -555,7 +581,8 @@ function click(e) {
 /* ---------- group icons: drag a group's icon to where it should go (D91 revised, user 2026-12-05) ----------
    A see-through icon per group sits in the room the group is in. Drag it to another room: Move (Discover if
    undiscovered, Clear if enemies are seen there). Drop it on an enemy: Attack. Drop it outside the HQ:
-   Retreat through the nearest entrance. Shift while dropping queues. Click an icon for its details and,
+   Retreat through the nearest entrance. Drop it on a closed door (attackers): Breach that door (D105).
+   Shift while dropping queues. Click an icon for its details and,
    for groups with manual room actions, the action buttons. */
 let marksSig = '', tokDrag = null, actSig = '';
 function tokenPos(g, idxInRoom) {
@@ -630,6 +657,8 @@ function dropOrder(g, e) {
   const h = pickAt(e);
   const M = B.map;
   if (h.unit && h.unit.side !== S.side && h.unit.group >= 0) return { o: { kind: 'attack', group: h.unit.group }, txt: 'Attack this enemy group' };
+  const door = doorAt(h.p);
+  if (door >= 0) return { o: { kind: 'breach', door }, txt: 'Breach this door (' + doorName(door) + ')', door };
   if (h.room >= 0) {
     const r = h.room;
     if (r === B.groupRoom(g) && !(g.order && g.order.room !== undefined && g.order.room !== r)) return { o: { kind: 'hold', room: r }, txt: 'Hold here' };
@@ -668,11 +697,13 @@ function bindTokens() {
     const g = B.groups[tokDrag.gid];
     const d = dropOrder(g, e);
     const h = pickAt(e);
-    view.hoverRoom = h.room;
+    view.hoverRoom = d && d.door !== undefined ? -1 : h.room;
+    view.hoverDoor = d && d.door !== undefined ? d.door : -1;
     const tip = $('droptip');
-    tip.textContent = d ? d.txt + (e.shiftKey ? ' (queued)' : '') : 'Drop on a room, an enemy, or outside to retreat';
+    tip.textContent = d ? d.txt + (e.shiftKey ? ' (queued)' : '') : (S.side === 'att' ? 'Drop on a room, a door to breach it, an enemy, or outside to retreat' : 'Drop on a room, an enemy, or outside');
     tip.style.display = 'block';
-    tip.style.transform = `translate(${sx + 14}px,${sy + 16}px)`;
+    const tw = tip.offsetWidth, sw = host.clientWidth;
+    tip.style.transform = `translate(${sx + 14 + tw > sw ? sx - 14 - tw : sx + 14}px,${sy + 16}px)`;
     tip.style.setProperty('--gc', g.color);
   });
   const end = (e) => {
@@ -682,6 +713,7 @@ function bindTokens() {
     d.el.classList.remove('drag');
     $('droptip').style.display = 'none';
     view.hoverRoom = -1;
+    view.hoverDoor = -1;
     const g = B.groups[d.gid];
     if (!d.moved) { selectGroup(d.gid); return; }
     const o = e.type === 'pointerup' ? dropOrder(g, e) : null;

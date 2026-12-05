@@ -273,7 +273,7 @@ export class BattleMap {
   }
   /**
    * Movement across edge (i, d) for a side: 0 = free, >0 = extra cost (attackers breaching a door), -1 = blocked.
-   * Defenders pass locked doors (D92); nobody passes sealed ones except attackers by breaching.
+   * Defenders pass locked doors (D92); nobody passes sealed ones; attackers must breach closed doors first (D105).
    */
   moveCost(i: number, d: number, side: 'att' | 'def' | null): number {
     const e = this.edge[i * 4 + d]!;
@@ -282,7 +282,7 @@ export class BattleMap {
     const s = this.doors[e - 2]!.state;
     if (doorOpen(s)) return 0;
     if (side === 'def') return s === 'locked' ? 0.3 : -1;
-    if (side === 'att') return s === 'sealed' ? 24 : 12;
+    // attackers never path through a closed door: they breach only when ordered to (D105)
     return -1;
   }
   /** Door index on edge (i, d), or -1. */

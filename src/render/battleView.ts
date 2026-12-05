@@ -14,6 +14,9 @@ import type { Battle, Unit } from '@/sim/battle';
 import type { Side } from '@/sim/roster';
 
 export const SIDE_COL: Record<Side, number> = { att: 0xff6b57, def: 0x3fe0b0 };
+/** Soldier art scale: a soldier is about 0.7 of a cell wide (smaller than v1.2, user 2026-12-05). */
+const UNIT_SCALE = CELL / 32;
+const RING = CELL * 0.42;
 const DMG_COL: Record<string, number> = { kinetic: 0xeaf6ff, laser: 0x9fe8ff, plasma: 0xffb36b, ion: 0xb9a5ff, explosive: 0xffe08a };
 
 export interface ViewState {
@@ -28,6 +31,9 @@ export class BattleView {
   private staticL = new Container();
   private glowL = new Container();
   private unitL = new Container();
+  /** Blurred, additive copy of the units: makes their colours glow (user 2026-12-05). */
+  private unitGlowL = new Container();
+  private unitGlow = new Map<number, Graphics>();
   private over = new Graphics();
   private fxG = new Graphics();
   private labelL = new Container();
@@ -61,7 +67,11 @@ export class BattleView {
     this.glowL.filters = [blur];
     this.glowL.blendMode = 'add';
     this.glowL.alpha = 0.6;
-    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitL, this.over, this.fxG);
+    const ublur = new BlurFilter({ strength: 3, quality: 2 });
+    this.unitGlowL.filters = [ublur];
+    this.unitGlowL.blendMode = 'add';
+    this.unitGlowL.alpha = 0.9;
+    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.fxG);
     this.fitHQ();
   }
 
@@ -222,13 +232,17 @@ export class BattleView {
         for (const k of [-0.6, -0.2, 0.25, 0.55]) c.dot(mx + (d.p1[0] - d.p0[0]) * CELL * k * 0.5 + k * 3, my + (d.p1[1] - d.p0[1]) * CELL * k * 0.5 - k * 3, 1.3, { dim: 1 });
         continue;
       }
-      if (d.gate) {
-        if (d.state === 'breached') continue;
-        c.line(d.p0[0] * CELL, d.p0[1] * CELL, d.p1[0] * CELL, d.p1[1] * CELL, { mod: 1, w: d.state === 'sealed' ? 3 : 2 });
+      const lockMark = () => {
+        // closed door: white bar across the opening and a small lock block in the middle (D92)
+        c.line(d.p0[0] * CELL, d.p0[1] * CELL, d.p1[0] * CELL, d.p1[1] * CELL, { mod: 1, w: d.state === 'sealed' ? 3.4 : 2.2 });
+        c.rect(mx, my, 6, 6, { mod: 1, fill: d.state === 'sealed' ? 1 : 0.5, w: 1.2 });
+        if (d.state === 'sealed') c.rect(mx, my, 10, 10, { mod: 1, w: 1 });
+      };
+      if (d.state === 'breached') {
+        if (!d.gate) drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: true, opt: false }, CELL, false);
         continue;
       }
-      drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: d.state === 'breached', opt: false }, CELL, false);
-      if (d.state === 'sealed') c.line(d.p0[0] * CELL, d.p0[1] * CELL, d.p1[0] * CELL, d.p1[1] * CELL, { mod: 1, w: 3 });
+      lockMark();
     }
     this.staticL.addChild(new Graphics(ghost), new Graphics(ctx));
     if (this.glow) this.glowL.addChild(new Graphics(ctx));
@@ -249,7 +263,7 @@ export class BattleView {
     let ctx = this.ctxCache.get(key);
     if (!ctx) {
       ctx = new GraphicsContext();
-      const sc = CELL / 22;
+      const sc = UNIT_SCALE;
       const c = mk(pixiPath(ctx), SIDE_COL[u.side], 1, 1 / Math.max(0.6, sc * 2));
       c.push(0, 0, 0, sc, sc);
       drawSoldier(c, u.lo, hand);
@@ -284,8 +298,10 @@ export class BattleView {
     for (const u of b.units) {
       const show = u.alive && !u.retreated && (u.side === this.side || b.seen[this.side].has(u.id));
       let g = this.unitGfx.get(u.id);
+      let gl = this.unitGlow.get(u.id);
       if (!show) {
         if (g) g.visible = false;
+        if (gl) gl.visible = false;
         continue;
       }
       live.add(u.id);
@@ -295,14 +311,23 @@ export class BattleView {
         this.unitGfx.set(u.id, g);
         this.unitL.addChild(g);
       } else if (g.context !== ctx) g.context = ctx;
-      g.visible = true;
+      if (!gl) {
+        gl = new Graphics(ctx);
+        this.unitGlow.set(u.id, gl);
+        this.unitGlowL.addChild(gl);
+      } else if (gl.context !== ctx) gl.context = ctx;
+      g.visible = gl.visible = true;
       const p = this.prev.get(u.id) ?? u;
       const x = p.x + (u.x - p.x) * alpha;
       const y = p.y + (u.y - p.y) * alpha;
       g.position.set(x * CELL, y * CELL);
       g.rotation = u.kind === 'turret' ? u.face + Math.PI / 2 : u.face + Math.PI / 2;
       g.alpha = u.stun > 0 ? 0.5 + 0.3 * Math.sin(t * 20) : 1;
+      gl.position.copyFrom(g.position);
+      gl.rotation = g.rotation;
+      gl.alpha = g.alpha;
     }
+    this.unitGlowL.visible = this.glow;
     // overlays: health, selection, channels, order lines
     const o = this.over;
     o.clear();
@@ -328,7 +353,12 @@ export class BattleView {
       if (!(this.side === 'att' || this.roomVisible(d.a) === 'full')) continue;
       const mx = ((d.p0[0] + d.p1[0]) / 2) * CELL;
       const my = ((d.p0[1] + d.p1[1]) / 2) * CELL;
-      o.moveTo(mx, my - CELL * 0.7).arc(mx, my, CELL * 0.7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * d.breach).stroke({ width: 2.5, color: MOD_COLOUR, alpha: 0.9 });
+      o.circle(mx, my, CELL * 0.8).stroke({ width: 3, color: MOD_COLOUR, alpha: 0.2 });
+      o.moveTo(mx, my - CELL * 0.8).arc(mx, my, CELL * 0.8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * d.breach).stroke({ width: 3, color: MOD_COLOUR, alpha: 0.95 });
+      for (let k = 0; k < 3; k++) {
+        const a = t * 9 + k * 2.1;
+        o.moveTo(mx, my).lineTo(mx + Math.cos(a) * 7, my + Math.sin(a) * 7).stroke({ width: 1.2, color: 0xffe08a, alpha: 0.8 });
+      }
     }
     // comms blips and last known positions of enemy groups
     for (const [r, n] of b.blips[this.side]) {
@@ -352,16 +382,16 @@ export class BattleView {
       const sel = own && u.group === this.selected;
       if (own) {
         const gc = this.groupColour(u.group);
-        o.circle(x, y, CELL * 0.6).stroke({ width: sel ? 2.2 : 1.4, color: gc, alpha: 0.9 });
+        o.circle(x, y, RING).stroke({ width: sel ? 2 : 1.2, color: gc, alpha: 0.85 });
       }
       // health (and shield)
-      const w = CELL * 0.8;
+      const w = CELL * 0.6;
       const frac = u.hp / u.maxHp;
       if (frac < 0.999 || sel) {
-        o.rect(x - w / 2, y + CELL * 0.55, w, 2.4).fill({ color: 0x000000, alpha: 0.6 });
-        o.rect(x - w / 2, y + CELL * 0.55, w * frac, 2.4).fill({ color: frac > 0.5 ? SIDE_COL[u.side] : frac > 0.25 ? 0xffd37a : 0xff4d4d, alpha: 0.95 });
+        o.rect(x - w / 2, y + RING + 2, w, 2.4).fill({ color: 0x000000, alpha: 0.6 });
+        o.rect(x - w / 2, y + RING + 2, w * frac, 2.4).fill({ color: frac > 0.5 ? SIDE_COL[u.side] : frac > 0.25 ? 0xffd37a : 0xff4d4d, alpha: 0.95 });
       }
-      if (u.shield > 0) o.rect(x - w / 2, y + CELL * 0.55 - 3, (w * u.shield) / 40, 1.6).fill({ color: 0x7fd0ff, alpha: 0.9 });
+      if (u.shield > 0) o.rect(x - w / 2, y + RING - 1, (w * u.shield) / 40, 1.6).fill({ color: 0x7fd0ff, alpha: 0.9 });
       if (u.channel && u.channel.kind !== 'heal') {
         const f = Math.min(1, u.channel.prog / u.channel.need);
         o.moveTo(x, y - CELL * 0.75).arc(x, y, CELL * 0.75, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f).stroke({ width: 2, color: MOD_COLOUR, alpha: 0.9 });

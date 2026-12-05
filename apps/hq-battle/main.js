@@ -245,8 +245,9 @@ function orderText(g, o) {
 let groupsSig = '';
 function cardStatus(g) {
   const o = g.pending ? g.pending.order : g.order;
-  const st = g.pending ? 'order in 1 s' : STATE_TXT[g.state];
-  return `<em>${esc(orderText(g, o))}</em> · ${esc(st)}${g.reason && g.state === 'blocked' ? ` (${esc(g.reason)})` : ''}${g.queue.length ? `<br>then ${g.queue.map((q) => esc(orderText(g, q))).join(', then ')}` : ''}`;
+  const breaching = B.members(g).some((u) => u.channel?.kind === 'breach') || (g.state === 'blocked' && g.reason === 'breaching a door');
+  const st = g.pending ? 'order in 1 s' : breaching ? 'breaching a door' : STATE_TXT[g.state];
+  return `<em>${esc(orderText(g, o))}</em> · ${esc(st)}${g.reason && g.state === 'blocked' && !breaching ? ` (${esc(g.reason)})` : ''}${g.queue.length ? `<br>then ${g.queue.map((q) => esc(orderText(g, q))).join(', then ')}` : ''}`;
 }
 /** Builds the cards once (or when forced) and afterwards only updates their text and bars, so clicks never land on a replaced button. */
 function renderGroups(force) {

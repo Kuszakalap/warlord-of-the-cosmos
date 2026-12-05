@@ -875,7 +875,7 @@ export class Battle {
     const channelling = m.some((u) => u.channel && u.channel.kind !== 'heal');
     const blocked = m.some((u) => u.waitT > 2 && u.goal >= 0);
     g.state = channelling ? 'channelling' : fighting ? 'fighting' : blocked ? 'blocked' : o.kind === 'hold' || o.kind === 'seize' || o.kind === 'defend' || o.kind === 'stop' ? 'holding' : 'moving';
-    if (g.state !== 'blocked' && g.reason.startsWith('sealed')) g.reason = '';
+    if (g.state !== 'blocked' && (g.reason.startsWith('sealed') || g.reason.startsWith('breaching'))) g.reason = '';
   }
   /** Which room action, if any, the group in room r should do on its own right now (D93). */
   neededAction(g: Group, r: number, m: Unit[], fighting: boolean): ActionKey | null {
@@ -981,7 +981,8 @@ export class Battle {
   }
   private setPower(on: boolean): void {
     this.power = on;
-    if (!on) for (const d of this.map.doors) if (d.state === 'sealed' || d.state === 'locked') d.state = 'breached'; // locks fail open (§4.3 D); relockable
+    // a blackout releases lockdowns (sealed doors need power) but ordinary locks stay locked (proposal, v1.3)
+    if (!on) for (const d of this.map.doors) if (d.state === 'sealed') d.state = 'locked';
   }
 
   /* ---------- units ---------- */
@@ -1491,13 +1492,13 @@ export class Battle {
     u.moving = true;
     u.waitT = 0;
   }
-  /** Breaching time (D92): anyone 8 s, breaching tool 3 s (and it destroys the door); sealed or blast doors ×2, Reinforced ×2. */
+  /** Breaching time (D92): anyone 14 s, breaching tool 5 s (and it destroys the door); sealed or blast doors ×2, Reinforced ×2. */
   breachTime(u: Unit, door: number): number {
     const M = this.map;
     const D = M.doors[door]!;
     const rooms = [D.a, D.b].filter((r) => r >= 0).map((r) => M.rooms[r]!);
     const tool = toolOf(u.lo) === 'breacher';
-    let t = tool ? 3 : 8;
+    let t = tool ? 5 : 14;
     if (D.state === 'sealed' || rooms.some((r) => r.fn === 'vestibule')) t *= 2;
     if (rooms.some((r) => r.mods.includes('reinforced'))) t *= 2;
     return t / (BODIES[u.lo.body].toolSpeed ?? 1);

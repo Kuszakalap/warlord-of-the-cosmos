@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Unit recognition chart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: field manual of a mercenary general's tactical console
+   IDEA: the recognition chart pilots learn enemy silhouettes from
+   PICTURE: the live procedural units themselves, glowing on sensor grids
+   COLOUR and TYPE: deep space ground, player teal, enemy coral, white ammo marks; Chakra Petch + Inter
+   LAYOUT: title, sticky control strip, then cards / part rows / battle feed, grammar key last */
+:root{color-scheme:dark;--bg:#060a0d;--panel:#0b1418;--line:#1c2d33;--ink:#d3e6e8;--mute:#86a2a8;--p:#3fe0b0;--e:#ff6b57;--w:#eaf6ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.1}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+header h1{font-size:clamp(30px,5vw,48px);text-wrap:balance}
+header p{margin:10px 0 0;color:var(--mute);max-width:70ch}
+header .k{color:var(--p)}
+</style>
+<header class="band">
+  <h1>Unit recognition chart</h1>
+  <p>Warlord of the Cosmos, graphics direction prototype v0. Every unit here is put together in code from interchangeable parts; nothing is hand-drawn. Units face up (in battle, toward the enemy). <span class="k" id="stat"></span></p>
+</header>
+
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px max(4vw,16px);position:sticky;top:0;z-index:5;background:rgba(6,10,13,.95);border-block:1px solid var(--line)}
+.grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.grp[hidden],label[hidden],button[hidden]{display:none}
+button{font:500 14px Inter,system-ui,sans-serif;color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 12px;cursor:pointer}
+button:hover{color:var(--ink);border-color:#2d454d}
+button[aria-pressed=true]{color:#03140f;background:var(--p);border-color:var(--p)}
+#fac button[data-f=enemy][aria-pressed=true]{background:var(--e);border-color:var(--e);color:#1d0703}
+button:focus-visible,input:focus-visible{outline:2px solid var(--p);outline-offset:2px}
+label{color:var(--mute);font-size:14px;display:flex;gap:6px;align-items:center}
+input[type=number]{width:96px;font:16px Inter,system-ui,sans-serif;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 8px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--p)}
+input[type=range]{accent-color:var(--p);width:120px}
+</style>
+<nav class="bar" aria-label="Controls">
+  <div class="grp" id="views"><button data-v="showcase">Generated units</button><button data-v="catalog">Parts catalog</button><button data-v="battle">Battle scale</button></div>
+  <div class="grp" id="types"><button data-t="all">All</button><button data-t="humanoid">Humanoid</button><button data-t="mech">Mech</button><button data-t="star">Starcraft</button><button data-t="behemoth">Behemoth</button><button data-t="vehicle">Combat vehicle</button><button data-t="carrier">Carrier</button></div>
+  <div class="grp" id="stages" hidden><button data-st="hq">HQ</button><button data-st="planet">Planetside</button><button data-st="orbit">Orbit</button></div>
+  <div class="grp"><button id="reroll">Reroll</button><label>Seed <input id="seed" type="number" inputmode="numeric"></label></div>
+  <div class="grp" id="fac"><button data-f="player">Player</button><button data-f="enemy">Enemy</button></div>
+  <label><input type="checkbox" id="glow" checked> Glow</label>
+  <label id="zoomL" hidden>Zoom <input type="range" id="zoom" min="0.5" max="2" step="0.05" value="1"></label>
+</nav>
+
+<style>
+main{padding-bottom:10px}
+.row{padding:22px max(4vw,16px) 6px}
+.row h2{font-size:22px;margin-bottom:4px}
+.row .sub{color:var(--mute);font-size:13.5px;margin:0 0 12px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px}
+.card canvas{width:100%;aspect-ratio:1;display:block;border-radius:6px}
+.card.tall{grid-row:span 2}
+.card.tall canvas{aspect-ratio:1/2}
+.d{font-size:12.5px;color:var(--mute);margin-top:7px;line-height:1.45}
+.d b{color:var(--ink);font-weight:500}
+.d em{color:var(--w);font-style:normal}
+.d i{color:var(--p);font-style:normal}
+.bw{position:relative;margin:18px max(4vw,16px) 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bw canvas{display:block;width:100%;height:clamp(380px,62vh,680px)}
+.tip{position:absolute;pointer-events:none;background:rgba(9,17,21,.96);border:1px solid #2a434a;padding:7px 9px;border-radius:6px;max-width:260px;display:none}
+.note{color:var(--mute);font-size:14px;margin:10px max(4vw,16px) 0;max-width:80ch}
+</style>
+<main id="out"></main>
+
+<style>
+.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px 28px;margin-top:14px}
+.key div{border-top:1px solid var(--line);padding-top:8px;font-size:14px;color:var(--mute)}
+.key b{display:block;color:var(--ink);font-weight:500;font-size:15px}
+footer{color:var(--mute);font-size:13px}
+</style>
+<section class="band" aria-labelledby="kh">
+  <h2 id="kh" style="font-size:26px">How to read a unit</h2>
+  <div class="key">
+    <div><b>Silhouette and slot position</b>Body shape tells the chassis. Every slot has a fixed place: right arm on the right, booster at the rear, Behemoth mega weapon on the centre line.</div>
+    <div><b>Part shape</b>Each part looks like what it is. Long thin barrel = range, thick short barrel = calibre, tube grid = missiles, tapered blade = melee, curved plate = shield.</div>
+    <div><b>Mech domain</b>Feet poking out ahead = planet-capable. Thrusters behind = space-capable. Both = fights anywhere.</div>
+    <div><b>Dim lines = underneath</b>Legs under a torso, Behemoth bottom modules sticking out from under the hull, torpedoes slung under a starcraft.</div>
+    <div><b>Body modifiers</b>Double outline = plated armour. Dashed and faded = stealth field. Pulsing arc in front = energy shield.</div>
+    <div><b>Ammo modifiers (white marks at the muzzle)</b>Three dots = incendiary. Zigzag = EMP. Chevron = armour-piercing.</div>
+    <div><b>Colour = side only</b>Teal is you, coral is the enemy. Colour never carries loadout information.</div>
+    <div><b>Motion</b>Engines flicker, sensors sweep, shields pulse, drones bob. It shows the part is live, never decoration.</div>
+  </div>
+</section>
+<footer class="band">Prototype for the compass conversation. Plain Canvas 2D, no libraries; part shapes are small drawing functions that a later renderer can reuse. Unit content is generated sample data.</footer>
+
+<script type="module" src="./main.js"></script>
+
+</body></html>

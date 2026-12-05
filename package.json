@@ -1,0 +1,23 @@
+{
+  "name": "warlord-of-the-cosmos",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Warlord of the Cosmos: a top-down 2D game where you are a mercenary general commanding procedurally generated units through group orders.",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run test"
+  },
+  "dependencies": {
+    "pixi.js": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

@@ -32,6 +32,8 @@ export interface GroupSpec {
   start: number;
   /** Group colour for markers and order arrows (UI only; picked by the player). */
   color?: string;
+  /** Room actions: automatic when needed (default) or manual (D93). */
+  acts?: 'auto' | 'manual';
 }
 /** Default group colours: distinct from the side hues and the fixed armour colours (D66). */
 export const GROUP_COLOURS = ['#ffd166', '#c792ea', '#9ef07a', '#ff8fab', '#ffb36b', '#f472d0', '#8fb3ff', '#e9e46a', '#d4a373', '#a3e4ff'];

@@ -23,7 +23,7 @@ import {
   type Loadout,
   type ToolKey,
 } from '@/data/units';
-import { BattleMap, type Room } from './map';
+import { BattleMap, doorOpen, type Room } from './map';
 import { AUTO, BANDS, PRESETS, autoFallback, autoPlan, bandOf, roleOf, type Plan, type Settings, type Trigger } from './plans';
 import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
@@ -79,7 +79,7 @@ export const ORDER_NAME: Record<OrderKind, string> = {
 export type GroupState = 'idle' | 'moving' | 'fighting' | 'channelling' | 'holding' | 'done' | 'blocked';
 
 /* ---------- room actions (starter set, spec/05 §4.14) ---------- */
-export type ActionKey = 'flip' | 'topple' | 'patch' | 'seal' | 'breach' | 'sabotage' | 'restart' | 'hack';
+export type ActionKey = 'flip' | 'topple' | 'patch' | 'seal' | 'relock' | 'sabotage' | 'restart' | 'hack';
 export interface ActionDef {
   n: string;
   fns: string[];
@@ -94,7 +94,7 @@ export const ACTIONS: Record<ActionKey, ActionDef> = {
   topple: { n: 'Topple planters', fns: ['atrium'], side: 'both', time: 3, quick: true },
   patch: { n: 'Patch up', fns: ['washroom'], side: 'both', time: 4 },
   seal: { n: 'Seal blast doors', fns: ['vestibule'], side: 'def', time: 2 },
-  breach: { n: 'Breach blast doors', fns: ['vestibule'], side: 'att', time: 12, tool: 'breacher' },
+  relock: { n: 'Relock doors', fns: ['security'], side: 'def', time: 4 },
   sabotage: { n: 'Sabotage generator', fns: ['generator'], side: 'att', time: 6 },
   restart: { n: 'Restart generator', fns: ['generator'], side: 'def', time: 8 },
   hack: { n: 'Hack feed', fns: ['security'], side: 'att', time: 6, tool: 'hacker' },
@@ -188,6 +188,8 @@ export interface Group {
   lastLostT: number;
   /** UI colour (GroupSpec.color). */
   color: string;
+  /** Room actions: done automatically when needed, or only when ordered (D93). */
+  acts: 'auto' | 'manual';
 }
 export interface ShotFx {
   x0: number;
@@ -297,6 +299,7 @@ export class Battle {
         quick: null,
         lastLostT: -99,
         color: gs.color ?? '#ffffff',
+        acts: gs.acts ?? 'auto',
       };
       this.groups.push(g);
       // spawn cells
@@ -305,11 +308,11 @@ export class Battle {
         const ents = M.entryRooms;
         const entry = gs.start >= 0 && ents.includes(gs.start) ? gs.start : ents[gi % ents.length]!;
         g.room = entry;
-        cells = this.spreadFrom(M.rooms[entry]!.gateOut, (i) => M.room[i] === -1 && M.exterior[i] === 1, taken);
+        cells = this.spreadFrom(M.rooms[entry]!.gateOut, (i) => M.room[i] === -1 && M.exterior[i] === 1, taken, 'att');
       } else {
         const start = gs.start >= 0 ? gs.start : this.defaultDefRoom(gi);
         g.room = start;
-        cells = this.spreadFrom(M.freeCells(start), (i) => M.room[i] !== -1, taken);
+        cells = this.spreadFrom(M.freeCells(start), (i) => M.room[i] !== -1, taken, 'def');
       }
       let ci = 0;
       gs.counts.forEach((n, ti) => {
@@ -324,7 +327,7 @@ export class Battle {
     });
   }
   /** Fills cells outward from seeds (BFS over passable edges), skipping taken ones. */
-  private spreadFrom(seeds: number[], ok: (i: number) => boolean, taken: Set<number>, n = 60): number[] {
+  private spreadFrom(seeds: number[], ok: (i: number) => boolean, taken: Set<number>, side: Side, n = 60): number[] {
     const M = this.map;
     const out: number[] = [];
     const seen = new Set<number>(seeds);
@@ -334,7 +337,7 @@ export class Battle {
       if (ok(i) && !M.blocked[i] && !taken.has(i)) out.push(i);
       for (let d = 0; d < 4; d++) {
         const j = M.step(i, d);
-        if (j < 0 || seen.has(j) || !M.passEdge(i, d)) continue;
+        if (j < 0 || seen.has(j) || M.moveCost(i, d, side) !== 0) continue;
         seen.add(j);
         q.push(j);
       }
@@ -499,9 +502,9 @@ export class Battle {
       case 'patch':
         return (this.patchUses.get(r) ?? 3) > 0;
       case 'seal':
-        return this.power && room.doors.some((d) => this.map.doors[d]!.state === 'open');
-      case 'breach':
-        return room.doors.some((d) => this.map.doors[d]!.state === 'sealed');
+        return this.power && room.doors.some((d) => ['locked', 'breached'].includes(this.map.doors[d]!.state));
+      case 'relock':
+        return this.power && this.map.doors.some((d) => d.state === 'breached');
       case 'sabotage':
         return this.power;
       case 'restart':
@@ -602,7 +605,6 @@ export class Battle {
   /** Rooms the group can walk to through doors it can pass (sealed doors only with a breaching tool). */
   reachableRooms(g: Group): Set<number> {
     const M = this.map;
-    const breach = this.hasTool(g, 'breacher');
     const start = this.groupRoom(g);
     const out = new Set<number>();
     const q = start >= 0 ? [start] : [...M.entryRooms];
@@ -612,9 +614,10 @@ export class Battle {
       if (!this.canEnterRoom(g.side, r)) continue;
       for (const di of M.rooms[r]!.doors) {
         const D = M.doors[di]!;
-        if (D.state !== 'open' && !breach) continue;
+        // attackers can breach any door (D92); defenders pass locked ones but not sealed ones
+        if (g.side === 'def' && D.state === 'sealed') continue;
         const n = D.a === r ? D.b : D.a;
-        if (out.has(n) || !this.canEnterRoom(g.side, n)) continue;
+        if (n < 0 || out.has(n) || !this.canEnterRoom(g.side, n)) continue;
         out.add(n);
         q.push(n);
       }
@@ -854,16 +857,16 @@ export class Battle {
       default:
         break;
     }
-    // quick room actions on own initiative (D74, default allowed)
-    if (!g.quick && fighting && (!g.order || g.order.kind !== 'action')) {
+    // room actions are done automatically by the occupying group when needed, unless set to manual (D93)
+    if (g.acts === 'auto' && !g.quick && (!g.order || g.order.kind !== 'action')) {
       const r = this.groupRoom(g);
-      for (const k of ['flip', 'topple'] as ActionKey[]) {
-        if (r < 0 || !ACTIONS[k].fns.includes(this.map.rooms[r]!.fn) || !this.actionPossible(k, r)) continue;
-        const actor = m.find((u) => u.plan.base.roomActs !== 'order' && !u.channel && this.roomOf(u) === r);
+      const k = r >= 0 ? this.neededAction(g, r, m, fighting) : null;
+      if (k) {
+        const A = ACTIONS[k];
+        const actor = m.filter((u) => !u.channel && this.roomOf(u) === r && (!A.tool || toolOf(u.lo) === A.tool)).sort((p, q) => (BODIES[q.lo.body].toolSpeed ?? 1) - (BODIES[p.lo.body].toolSpeed ?? 1))[0];
         if (actor) {
           g.quick = k;
-          actor.channel = { kind: 'action', action: k, prog: 0, need: ACTIONS[k].time / (BODIES[actor.lo.body].toolSpeed ?? 1) };
-          break;
+          actor.channel = { kind: 'action', action: k, prog: 0, need: A.time / (BODIES[actor.lo.body].toolSpeed ?? 1) };
         }
       }
     }
@@ -873,6 +876,33 @@ export class Battle {
     const blocked = m.some((u) => u.waitT > 2 && u.goal >= 0);
     g.state = channelling ? 'channelling' : fighting ? 'fighting' : blocked ? 'blocked' : o.kind === 'hold' || o.kind === 'seize' || o.kind === 'defend' || o.kind === 'stop' ? 'holding' : 'moving';
     if (g.state !== 'blocked' && g.reason.startsWith('sealed')) g.reason = '';
+  }
+  /** Which room action, if any, the group in room r should do on its own right now (D93). */
+  neededAction(g: Group, r: number, m: Unit[], fighting: boolean): ActionKey | null {
+    const room = this.map.rooms[r]!;
+    const enemiesHere = [...this.seen[g.side]].some((id) => this.roomOf(this.units[id]!) === r);
+    const threat = fighting || this.seen[g.side].size > 0;
+    for (const k of this.actionsFor(g, r)) {
+      switch (k) {
+        case 'flip':
+        case 'topple':
+          if (threat) return k;
+          break;
+        case 'patch':
+          if (!enemiesHere && m.some((u) => !BODIES[u.lo.body].repairOnly && u.hp / u.maxHp < 0.6)) return k;
+          break;
+        case 'seal':
+          if (threat && room.fn === 'vestibule') return k;
+          break;
+        case 'relock':
+        case 'sabotage':
+        case 'restart':
+        case 'hack':
+          if (!enemiesHere) return k;
+          break;
+      }
+    }
+    return null;
   }
   private actionGroupTick(g: Group, m: Unit[], enemiesInRoom: boolean, done: (next?: Order) => void): void {
     const k = g.order!.action!;
@@ -921,13 +951,20 @@ export class Battle {
         this.event(`${who}: patched up in ${room.name}`, u.side);
         break;
       case 'seal':
-        for (const d of room.doors) M.doors[d]!.state = 'sealed';
+        for (const d of room.doors) if (M.doors[d]!.state !== 'destroyed') M.doors[d]!.state = 'sealed';
         this.event(`${who}: sealed the blast doors in ${room.name}`, 'def');
         break;
-      case 'breach':
-        for (const d of room.doors) M.doors[d]!.state = 'open';
-        this.event(`${who}: breached the blast doors`, 'both');
+      case 'relock': {
+        let n = 0;
+        for (const d of M.doors)
+          if (d.state === 'breached') {
+            d.state = 'locked';
+            d.breach = 0;
+            n++;
+          }
+        this.event(`${who}: relocked ${n} forced door${n === 1 ? '' : 's'} from the security office`, 'def');
         break;
+      }
       case 'sabotage':
         this.setPower(false);
         this.event('Generator sabotaged: blackout across the HQ', 'both');
@@ -944,7 +981,7 @@ export class Battle {
   }
   private setPower(on: boolean): void {
     this.power = on;
-    if (!on) for (const d of this.map.doors) if (d.state === 'sealed') d.state = 'open'; // locks fail open (§4.3 D)
+    if (!on) for (const d of this.map.doors) if (d.state === 'sealed' || d.state === 'locked') d.state = 'breached'; // locks fail open (§4.3 D); relockable
   }
 
   /* ---------- units ---------- */
@@ -1371,9 +1408,8 @@ export class Battle {
       return;
     }
     const g = this.groups[u.group]!;
-    const passSealed = this.hasTool(g, 'breacher') || u.weapons.some((w) => w.k === 'heavylauncher');
     const near = Math.hypot(M.cx(cell) - u.x, M.cy(cell) - u.y) < 8;
-    const p = M.path(from, cell, (i) => this.canEnterRoom(u.side, M.room[i]!) && (M.room[i] !== -1 || u.side === 'att'), undefined, near ? 800 : 5000, passSealed);
+    const p = M.path(from, cell, (i) => this.canEnterRoom(u.side, M.room[i]!) && (M.room[i] !== -1 || u.side === 'att'), undefined, near ? 800 : 5000, u.side);
     if (!p) {
       u.path = [];
       u.waitT += 1;
@@ -1408,18 +1444,27 @@ export class Battle {
     }
     const next = u.path[u.pathI]!;
     const cur = M.cellAt(u.x, u.y);
-    // sealed door on the way: breach it (breaching tool) or wait
+    // a closed door on the way (D92): defenders pass locked doors; attackers breach (anyone can, breaching tools are faster)
     if (cur !== next) {
       const door = this.doorBetween(cur, next);
-      if (door >= 0 && M.doors[door]!.state === 'sealed') {
-        if (toolOf(u.lo) === 'breacher') {
-          const reinforced = M.rooms[M.doors[door]!.a]!.mods.includes('reinforced') || M.rooms[M.doors[door]!.b]!.mods.includes('reinforced');
-          const blast = M.rooms[M.doors[door]!.a]!.fn === 'vestibule' || M.rooms[M.doors[door]!.b]!.fn === 'vestibule';
-          u.channel = { kind: 'breach', door, prog: 0, need: ((blast ? 12 : 6) * (reinforced ? 2 : 1)) / (BODIES[u.lo.body].toolSpeed ?? 1) };
-        } else {
+      const D = door >= 0 ? M.doors[door]! : null;
+      if (D && !doorOpen(D.state) && !(u.side === 'def' && D.state === 'locked')) {
+        if (u.side === 'def') {
           u.waitT += dt;
-          g.reason = 'sealed door, waiting for a breach';
+          g.reason = 'sealed door';
+          return;
         }
+        const breaker = this.units[D.breaker];
+        const busy = breaker && breaker !== u && breaker.alive && breaker.channel?.door === door;
+        // wait for the group's breaching tool if it is close, rather than force the door slowly
+        const tool = this.members(g).find((m) => m !== u && toolOf(m.lo) === 'breacher' && dist(m, u) < 6);
+        if (busy || (tool && toolOf(u.lo) !== 'breacher')) {
+          u.waitT += dt;
+          g.reason = 'breaching a door';
+          return;
+        }
+        D.breaker = u.id;
+        u.channel = { kind: 'breach', door, prog: 0, need: this.breachTime(u, door) };
         return;
       }
     }
@@ -1445,6 +1490,17 @@ export class Battle {
     if (!canShoot) u.face = Math.atan2(dy, dx);
     u.moving = true;
     u.waitT = 0;
+  }
+  /** Breaching time (D92): anyone 8 s, breaching tool 3 s (and it destroys the door); sealed or blast doors ×2, Reinforced ×2. */
+  breachTime(u: Unit, door: number): number {
+    const M = this.map;
+    const D = M.doors[door]!;
+    const rooms = [D.a, D.b].filter((r) => r >= 0).map((r) => M.rooms[r]!);
+    const tool = toolOf(u.lo) === 'breacher';
+    let t = tool ? 3 : 8;
+    if (D.state === 'sealed' || rooms.some((r) => r.fn === 'vestibule')) t *= 2;
+    if (rooms.some((r) => r.mods.includes('reinforced'))) t *= 2;
+    return t / (BODIES[u.lo.body].toolSpeed ?? 1);
   }
   private doorBetween(a: number, b: number): number {
     const M = this.map;
@@ -1477,18 +1533,28 @@ export class Battle {
       u.face = Math.atan2(a.y - u.y, a.x - u.x);
       return;
     }
-    ch.prog += dt;
-    if (ch.prog < ch.need) return;
-    u.channel = null;
     if (ch.kind === 'breach') {
       const D = this.map.doors[ch.door!]!;
-      if (D.state === 'sealed') {
-        D.state = 'open';
-        this.event(`${this.groups[u.group]?.name ?? 'Attackers'}: breached a sealed door`, 'both');
+      u.channel = ch; // progress lives on the door, so a fallen breacher's work is kept
+      if (doorOpen(D.state)) {
+        u.channel = null;
+        return;
       }
+      D.breach += dt / ch.need;
+      if (D.breach < 1) return;
+      u.channel = null;
+      D.breaker = -1;
+      const tool = toolOf(u.lo) === 'breacher';
+      D.state = tool ? 'destroyed' : 'breached';
+      const where = D.gate ? 'the entrance (' + this.map.rooms[D.a]!.name + ')' : 'a door';
+      this.event(`${this.groups[u.group]?.name ?? 'Attackers'}: ${tool ? 'blew open' : 'forced'} ${where}${tool ? ' (destroyed)' : ''}`, 'att');
+      this.event(`Attackers ${tool ? 'destroyed' : 'forced'} ${where}${D.gate ? '' : ' near ' + this.map.rooms[D.a]!.name}`, 'def');
       u.goal = -1;
       return;
     }
+    ch.prog += dt;
+    if (ch.prog < ch.need) return;
+    u.channel = null;
     if (ch.action && this.actionPossible(ch.action, this.roomOf(u))) this.finishAction(u, ch.action);
   }
 
@@ -1576,12 +1642,12 @@ export class Battle {
       M.blocked[f.cell] = 0;
     }
     for (const D of M.doors) {
-      if (D.state !== 'sealed') continue;
+      if (D.state === 'destroyed') continue;
       const mx = (D.p0[0] + D.p1[0]) / 2;
       const my = (D.p0[1] + D.p1[1]) / 2;
       if (Math.hypot(mx - x, my - y) <= R + 0.5) {
-        D.state = 'open';
-        this.event('A sealed door was blown open', 'both');
+        D.state = 'destroyed';
+        this.event('A door was blown apart', 'both');
       }
     }
   }

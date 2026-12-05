@@ -26,11 +26,23 @@ export interface Room {
   fixtures: number[];
   /** Entries only: outside cells right in front of the gate. */
   gateOut: number[];
+  /** Entries only: index of the gate door. */
+  gate: number;
 }
+/**
+ * Door states (user 2026-12-05, D92): every door starts **locked**. Defenders pass locked doors; attackers must
+ * breach them. Breaching with a breaching tool **destroys** the door; otherwise it is **breached** (forced open)
+ * and the defender can relock it from the security office. **Sealed** = lockdown (blast doors): nobody passes.
+ * Open doors (breached, destroyed) let sight through; locked and sealed doors block it.
+ */
+export type DoorState = 'locked' | 'sealed' | 'breached' | 'destroyed';
+export const doorOpen = (s: DoorState): boolean => s === 'breached' || s === 'destroyed';
 export interface BDoor {
   idx: number;
   a: number;
+  /** Room on the other side; -1 for an entry gate (outside). */
   b: number;
+  gate: boolean;
   /** Cells on side a and side b touching the opening. */
   cellsA: number[];
   cellsB: number[];
@@ -38,9 +50,11 @@ export interface BDoor {
   p0: [number, number];
   p1: [number, number];
   d: number;
-  state: 'open' | 'sealed';
-  /** Breach progress 0–1 when being forced. */
+  state: DoorState;
+  /** Breach progress 0–1 while being forced. */
   breach: number;
+  /** Unit currently breaching it, or -1. */
+  breaker: number;
 }
 export interface BFixture {
   idx: number;
@@ -94,7 +108,7 @@ export class BattleMap {
       const b = blockOf(hq, id);
       const F = fn(b.fn);
       const R = rotData(b, pl.rot);
-      const r: Room = { idx: this.rooms.length, id, fn: b.fn, t: F.t, name: F.n, cells: [], cx: 0, cy: 0, mods: b.mods, doors: [], nbrs: [], fixtures: [], gateOut: [] };
+      const r: Room = { idx: this.rooms.length, id, fn: b.fn, t: F.t, name: F.n, cells: [], cx: 0, cy: 0, mods: b.mods, doors: [], nbrs: [], fixtures: [], gateOut: [], gate: -1 };
       for (const [x, y] of R.cells) {
         const i = this.idx(x + pl.ox + M, y + pl.oy + M);
         this.room[i] = r.idx;
@@ -111,25 +125,45 @@ export class BattleMap {
         const j = this.step(i, d);
         this.edge[i * 4 + d] = j < 0 ? 1 : this.room[j] === this.room[i] ? 0 : 1;
       }
-    // gates
+    // gates: doors to the outside (locked like every door, D92)
     for (const [id, pl] of hq.placed) {
       const b = blockOf(hq, id);
       const r = this.rooms[byId.get(id)!]!;
-      for (const e of rotData(b, pl.rot).gate) {
+      const gate = rotData(b, pl.rot).gate;
+      if (!gate.length) continue;
+      const gd: BDoor = { idx: this.doors.length, a: r.idx, b: -1, gate: true, cellsA: [], cellsB: [], p0: [0, 0], p1: [0, 0], d: gate[0]!.d, state: 'locked', breach: 0, breaker: -1 };
+      const pts: [number, number][] = [];
+      for (const e of gate) {
         const i = this.idx(e.x + pl.ox + M, e.y + pl.oy + M);
         const j = this.step(i, e.d);
         if (j < 0) continue;
-        this.edge[i * 4 + e.d] = 0;
-        this.edge[j * 4 + ((e.d + 2) % 4)] = 0;
+        this.edge[i * 4 + e.d] = gd.idx + 2;
+        this.edge[j * 4 + ((e.d + 2) % 4)] = gd.idx + 2;
         r.gateOut.push(j);
+        gd.cellsA.push(i);
+        gd.cellsB.push(j);
+        const x = e.x + pl.ox + M;
+        const y = e.y + pl.oy + M;
+        const seg: [number, number][][] = [
+          [[x, y], [x + 1, y]],
+          [[x + 1, y], [x + 1, y + 1]],
+          [[x, y + 1], [x + 1, y + 1]],
+          [[x, y], [x, y + 1]],
+        ];
+        pts.push(...seg[e.d]!);
       }
+      pts.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+      gd.p0 = pts[0]!;
+      gd.p1 = pts[pts.length - 1]!;
+      this.doors.push(gd);
+      r.gate = gd.idx;
     }
     // doors (builder-closed optional doors stay walls, D24)
     for (const d of hqDoors(hq)) {
       if (!d.open) continue;
       const a = byId.get(d.a)!;
       const b = byId.get(d.b)!;
-      const bd: BDoor = { idx: this.doors.length, a, b, cellsA: [], cellsB: [], p0: [d.p0[0] + M, d.p0[1] + M], p1: [d.p1[0] + M, d.p1[1] + M], d: d.d, state: 'open', breach: 0 };
+      const bd: BDoor = { idx: this.doors.length, a, b, gate: false, cellsA: [], cellsB: [], p0: [d.p0[0] + M, d.p0[1] + M], p1: [d.p1[0] + M, d.p1[1] + M], d: d.d, state: 'locked', breach: 0, breaker: -1 };
       for (const e of d.edges) {
         const i = this.idx(e.x + M, e.y + M);
         const j = this.step(i, e.d);
@@ -225,12 +259,26 @@ export class BattleMap {
     if (x < 0 || y < 0 || x >= this.W || y >= this.H) return -1;
     return y * this.W + x;
   }
-  /** Whether the edge (i, d) can be crossed by movement. */
+  /** Whether the edge (i, d) is open: no wall, or an open (breached / destroyed) door. Used for sight. */
   passEdge(i: number, d: number): boolean {
     const e = this.edge[i * 4 + d]!;
     if (e === 0) return true;
     if (e === 1) return false;
-    return this.doors[e - 2]!.state === 'open';
+    return doorOpen(this.doors[e - 2]!.state);
+  }
+  /**
+   * Movement across edge (i, d) for a side: 0 = free, >0 = extra cost (attackers breaching a door), -1 = blocked.
+   * Defenders pass locked doors (D92); nobody passes sealed ones except attackers by breaching.
+   */
+  moveCost(i: number, d: number, side: 'att' | 'def' | null): number {
+    const e = this.edge[i * 4 + d]!;
+    if (e === 0) return 0;
+    if (e === 1) return -1;
+    const s = this.doors[e - 2]!.state;
+    if (doorOpen(s)) return 0;
+    if (side === 'def') return s === 'locked' ? 0.3 : -1;
+    if (side === 'att') return s === 'sealed' ? 24 : 12;
+    return -1;
   }
   /** Door index on edge (i, d), or -1. */
   doorOn(i: number, d: number): number {
@@ -294,7 +342,7 @@ export class BattleMap {
   }
 
   /** Room-graph BFS distance (through open doors) from a set of rooms. */
-  roomDist(from: number[], passSealed = true): number[] {
+  roomDist(from: number[], openOnly = false): number[] {
     const dist = new Array<number>(this.rooms.length).fill(Infinity);
     const q = [...from];
     for (const f of from) dist[f] = 0;
@@ -302,8 +350,9 @@ export class BattleMap {
       const u = q.shift()!;
       for (const di of this.rooms[u]!.doors) {
         const D = this.doors[di]!;
-        if (!passSealed && D.state !== 'open') continue;
+        if (openOnly && !doorOpen(D.state)) continue;
         const v = D.a === u ? D.b : D.a;
+        if (v < 0) continue;
         if (dist[v]! > dist[u]! + 1) {
           dist[v] = dist[u]! + 1;
           q.push(v);
@@ -381,10 +430,9 @@ export class BattleMap {
    * @param allowed optional filter on cells the path may enter (fog of war, order area)
    * @param costAt optional extra cost per cell (crowding)
    */
-  path(from: number, to: number, allowed?: (i: number) => boolean, costAt?: (i: number) => number, maxNodes = 6000, passSealed = false): number[] | null {
+  path(from: number, to: number, allowed?: (i: number) => boolean, costAt?: (i: number) => number, maxNodes = 6000, side: 'att' | 'def' | null = null): number[] | null {
     if (from === to) return [to];
-    const pe = (i: number, d: number) => this.passEdge(i, d) || (passSealed && this.doorOn(i, d) >= 0);
-    const sealedCost = (i: number, d: number) => (this.passEdge(i, d) ? 0 : 8);
+    const mc = (i: number, d: number) => this.moveCost(i, d, side);
     const W = this.W;
     const g = new Map<number, number>();
     const came = new Map<number, number>();
@@ -444,8 +492,10 @@ export class BattleMap {
       // orthogonal
       for (let d = 0; d < 4; d++) {
         const j = this.step(i, d);
-        if (!ok(j) || !pe(i, d)) continue;
-        const ng = gi + 1 + sealedCost(i, d) + (this.cover[j] === 1 ? 0.4 : 0) + (costAt ? costAt(j) : 0);
+        if (!ok(j)) continue;
+        const c = mc(i, d);
+        if (c < 0) continue;
+        const ng = gi + 1 + c + (this.cover[j] === 1 ? 0.4 : 0) + (costAt ? costAt(j) : 0);
         if (ng < (g.get(j) ?? Infinity)) {
           g.set(j, ng);
           came.set(j, i);

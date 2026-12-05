@@ -87,15 +87,16 @@ table.groups input[type=text]{width:100%}
 .gcard .sw input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
 .gcard .hp i s{background:var(--gc,var(--side))}
 .marks{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}
-.mk{position:absolute;left:0;top:0;pointer-events:auto;cursor:pointer;border:0;padding:0;background:none;color:var(--gc);line-height:1;transition:transform .05s linear}
-.mk.arrow{width:30px;height:30px;display:grid;place-items:center;border-radius:50%;filter:drop-shadow(0 0 3px #000c)}
-.mk.arrow:hover,.mk.arrow:focus-visible{background:#ffffff1a;outline:none}
-.mk.arrow:disabled{opacity:.3;cursor:not-allowed}
-.mk.act,.mk.retreat,.mk.attack{font:600 12px Inter,sans-serif;white-space:nowrap;padding:3px 7px;border-radius:999px;background:rgba(6,10,13,.88);border:1.5px solid var(--gc);color:var(--gc);box-shadow:0 1px 4px #000a}
-.mk.retreat,.mk.attack{font-size:15px;padding:1px 7px;min-width:28px}
-.mk:hover{background:var(--gc);color:#060a0d}
-.mk.busy{background:var(--gc);color:#060a0d}
-.mk.hit{opacity:.5}
+.tok{position:absolute;left:0;top:0;pointer-events:auto;cursor:grab;touch-action:none;user-select:none;display:flex;gap:6px;align-items:center;max-width:170px;height:22px;padding:0 7px;border-radius:5px;border:1.5px solid var(--gc);background:color-mix(in srgb,var(--gc) 22%,transparent);color:#fff;font:500 11.5px Inter,sans-serif;white-space:nowrap;text-shadow:0 1px 2px #000;backdrop-filter:blur(1px)}
+.tok .nm{overflow:hidden;text-overflow:ellipsis}
+.tok .ct{font-variant-numeric:tabular-nums;opacity:.9}
+.tok:hover{background:color-mix(in srgb,var(--gc) 40%,transparent)}
+.tok.sel{box-shadow:0 0 0 2px #fff8}
+.tok.drag{cursor:grabbing;z-index:9;opacity:.85;box-shadow:0 4px 14px #000c}
+.actpop{position:absolute;left:0;top:0;display:none;gap:4px;pointer-events:auto;flex-wrap:wrap;max-width:260px;justify-content:center;align-items:center;font-size:12px}
+.actpop .pa{font:500 12px Inter,sans-serif;border-radius:999px;padding:3px 9px;border:1px solid #fff6;background:rgba(6,10,13,.9);color:#fff;cursor:pointer}
+.actpop .pa:hover{background:#fff;color:#060a0d}
+.droptip{position:absolute;left:0;top:0;display:none;pointer-events:none;background:rgba(6,10,13,.94);border:1px solid var(--gc);color:#fff;border-radius:6px;padding:4px 8px;font-size:12.5px;white-space:nowrap;z-index:10}
 .gcard .o{font-size:12.5px;color:var(--mute);margin-top:2px}
 .gcard .o em{color:var(--w);font-style:normal}
 .gcard .hp{display:flex;gap:2px;margin-top:5px}
@@ -168,7 +169,7 @@ table.groups input[type=text]{width:100%}
     <div class="stage" id="stage">
       <div class="tip" id="tip"></div>
       <div class="marks" id="marks" aria-label="Orders"></div>
-      <div class="hint" id="hint">Click a coloured <b>arrow</b> to send that group through the door · room <b>buttons</b>: actions · <b>↩</b> at entrances: retreat · <b>⌖</b>: attack · <b>Shift</b> queues · drag: pan · wheel: zoom · <b>Space</b>: pause</div>
+      <div class="hint" id="hint"><b>Drag a group icon</b> to a room to move · onto an enemy to attack · outside to retreat · <b>Shift</b> queues · click an icon: details · drag the map: pan · wheel: zoom · <b>Space</b>: pause</div>
       <div class="end" id="end"><div class="box" id="endBox"></div></div>
     </div>
     <aside id="side"><div id="insp" class="insp"></div><div id="log" aria-live="polite"></div></aside>

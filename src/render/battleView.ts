@@ -147,6 +147,7 @@ export class BattleView {
       s.add(k);
     };
     for (const d of M.doors) {
+      if (d.gate) continue;
       const ra = M.rooms[d.a]!;
       const rb = M.rooms[d.b]!;
       d.cellsA.forEach((c, i) => {
@@ -210,10 +211,24 @@ export class BattleView {
         drawBlock(cg, { ...blk, fx: [], mods: [], _rot: [] }, pl.rot, { ox: pl.ox + MARGIN, oy: pl.oy + MARGIN, cut: shift(cutBy.get(r.id) ?? new Set()) });
       }
     }
-    // doors (only those touching a fully visible room)
+    // doors by state (D92): locked = closed leaves, sealed = closed + bar, breached = swung open, destroyed = gap with debris
     for (const d of M.doors) {
-      if (this.roomVisible(d.a) !== 'full' && this.roomVisible(d.b) !== 'full') continue;
-      drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: d.state === 'open', opt: false }, CELL, false);
+      const visA = this.roomVisible(d.a) === 'full';
+      const visB = d.b >= 0 && this.roomVisible(d.b) === 'full';
+      if (!visA && !visB && !(d.gate && this.side === 'att')) continue;
+      const mx = ((d.p0[0] + d.p1[0]) / 2) * CELL;
+      const my = ((d.p0[1] + d.p1[1]) / 2) * CELL;
+      if (d.state === 'destroyed') {
+        for (const k of [-0.6, -0.2, 0.25, 0.55]) c.dot(mx + (d.p1[0] - d.p0[0]) * CELL * k * 0.5 + k * 3, my + (d.p1[1] - d.p0[1]) * CELL * k * 0.5 - k * 3, 1.3, { dim: 1 });
+        continue;
+      }
+      if (d.gate) {
+        if (d.state === 'breached') continue;
+        c.line(d.p0[0] * CELL, d.p0[1] * CELL, d.p1[0] * CELL, d.p1[1] * CELL, { mod: 1, w: d.state === 'sealed' ? 3 : 2 });
+        continue;
+      }
+      drawDoor(c, { p0: d.p0, p1: d.p1, d: d.d, open: d.state === 'breached', opt: false }, CELL, false);
+      if (d.state === 'sealed') c.line(d.p0[0] * CELL, d.p0[1] * CELL, d.p1[0] * CELL, d.p1[1] * CELL, { mod: 1, w: 3 });
     }
     this.staticL.addChild(new Graphics(ghost), new Graphics(ctx));
     if (this.glow) this.glowL.addChild(new Graphics(ctx));
@@ -306,6 +321,14 @@ export class BattleView {
       const r = M.rooms[M.coreRoom]!;
       o.circle(r.cx * CELL, r.cy * CELL, CELL * 1.6).stroke({ width: 3, color: SIDE_COL.att, alpha: 0.25 });
       o.moveTo(r.cx * CELL, r.cy * CELL - CELL * 1.6).arc(r.cx * CELL, r.cy * CELL, CELL * 1.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * b.capture).stroke({ width: 3, color: SIDE_COL.att, alpha: 0.9 });
+    }
+    // breach progress on doors
+    for (const d of M.doors) {
+      if (d.breach <= 0 || d.breach >= 1 || d.state === 'breached' || d.state === 'destroyed') continue;
+      if (!(this.side === 'att' || this.roomVisible(d.a) === 'full')) continue;
+      const mx = ((d.p0[0] + d.p1[0]) / 2) * CELL;
+      const my = ((d.p0[1] + d.p1[1]) / 2) * CELL;
+      o.moveTo(mx, my - CELL * 0.7).arc(mx, my, CELL * 0.7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * d.breach).stroke({ width: 2.5, color: MOD_COLOUR, alpha: 0.9 });
     }
     // comms blips and last known positions of enemy groups
     for (const [r, n] of b.blips[this.side]) {

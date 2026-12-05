@@ -30,7 +30,7 @@ import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '1.6';
+export const SIM_VERSION = '1.7';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -219,6 +219,8 @@ export interface ShotFx {
   hit: boolean;
   splash: number;
   side: Side;
+  /** Weapon form key ('turret' for turrets); the view draws the projectile from it. */
+  form: string;
 }
 export interface BattleEvent {
   t: number;
@@ -276,7 +278,7 @@ export class Battle {
   /** Steps completed. */
   tickN = 0;
   /** Recent damage dealt, for floating numbers (v1.5): amount after armour and shields. */
-  hits: { x: number; y: number; a: number; type: DmgType; t: number; side: Side; target: number; group: number; mult: number }[] = [];
+  hits: { x: number; y: number; a: number; type: DmgType; t: number; side: Side; target: number; group: number; mult: number; sx: number; sy: number; form: string }[] = [];
   /** AI hooks called every tick for AI-controlled sides. */
   ai: Partial<Record<Side, (b: Battle) => void>> = {};
   private visT = 0;
@@ -1757,7 +1759,9 @@ export class Battle {
       // too close to fire safely: strike with the weapon's butt instead
       if (d <= 1.6 && u.kind === 'soldier') {
         u.cd = 1;
-        if (this.rng() < 0.7) this.damage(tg, 8, 'kinetic', u);
+        const hit = this.rng() < 0.7;
+        if (hit) this.damage(tg, 8, 'kinetic', u);
+        this.shots.push({ x0: u.x, y0: u.y, x1: tg.x, y1: tg.y, t: this.t, type: 'kinetic', hit, splash: 0, side: u.side, form: 'butt' });
       }
       return;
     }
@@ -1813,7 +1817,7 @@ export class Battle {
       if (F.breaks) this.breakCover(sx, sy, R);
       else if (splash >= 2) this.breakCover(sx, sy, R, false);
     }
-    this.shots.push({ x0: u.x, y0: u.y, x1: anyHit || !splash ? tg.x : sx, y1: anyHit || !splash ? tg.y : sy, t: this.t, type, hit: anyHit, splash, side: u.side });
+    this.shots.push({ x0: u.x, y0: u.y, x1: anyHit || !splash ? tg.x : sx, y1: anyHit || !splash ? tg.y : sy, t: this.t, type, hit: anyHit, splash, side: u.side, form: u.kind === 'turret' ? 'turret' : w.k });
   }
   private breakCover(x: number, y: number, R: number, doors = true): void {
     const M = this.map;
@@ -1847,7 +1851,7 @@ export class Battle {
     e.hp -= a;
     if (src && !dot) {
       const m = e.kind === 'soldier' ? thru(e.lo.armour, type) : 1;
-      this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * m, type, t: this.t, side: src.side, target: e.id, group: src.group, mult: m });
+      this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * m, type, t: this.t, side: src.side, target: e.id, group: src.group, mult: m, sx: src.x, sy: src.y, form: src.kind === 'turret' ? 'turret' : (src.weapons[src.wi]?.k ?? 'rifle') });
     }
     if (!dot && type === 'plasma') {
       e.burnT = 3;

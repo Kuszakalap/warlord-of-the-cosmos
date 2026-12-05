@@ -12,13 +12,13 @@ import { drawSoldier } from './art/soldierArt';
 import { MARGIN } from '@/sim/map';
 import type { Battle, Unit } from '@/sim/battle';
 import type { Side } from '@/sim/roster';
-import type { DmgType } from '@/data/units';
+import { ShotLayer, DMG_COL } from './shotFx';
+import { TICK } from '@/sim/battle';
 
 export const SIDE_COL: Record<Side, number> = { att: 0xff6b57, def: 0x3fe0b0 };
 /** Soldier art scale: a soldier is about 0.7 of a cell wide (smaller than v1.2, user 2026-12-05). */
 const UNIT_SCALE = CELL / 32;
 const RING = CELL * 0.42;
-const DMG_COL: Record<string, number> = { kinetic: 0xeaf6ff, laser: 0x9fe8ff, plasma: 0xffb36b, ion: 0xb9a5ff, explosive: 0xffe08a };
 
 export interface ViewState {
   x: number;
@@ -36,7 +36,6 @@ export class BattleView {
   private unitGlowL = new Container();
   private unitGlow = new Map<number, Graphics>();
   private over = new Graphics();
-  private fxG = new Graphics();
   private labelL = new Container();
   private unitGfx = new Map<number, Graphics>();
   private ctxCache = new Map<string, GraphicsContext>();
@@ -52,8 +51,8 @@ export class BattleView {
   names = true;
   /** Replays: show everything, ignoring fog of war. */
   reveal = false;
-  private dmgL = new Container();
-  private dmgPool: DmgLabel[] = [];
+  private shotFx = new ShotLayer();
+  private shotGlowL = new Container();
   /** Group colours (#rrggbb) by group id; UI only. */
   groupColour(gid: number): number {
     const c = this.b.groups[gid]?.color ?? '#ffffff';
@@ -78,7 +77,11 @@ export class BattleView {
     this.unitGlowL.filters = [ublur];
     this.unitGlowL.blendMode = 'add';
     this.unitGlowL.alpha = 0.9;
-    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.fxG, this.dmgL);
+    // no blur filter here: soft wide strokes are enough and much cheaper than a second filter pass
+    this.shotGlowL.blendMode = 'add';
+    this.shotGlowL.alpha = 0.55;
+    this.shotGlowL.addChild(this.shotFx.glow);
+    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.shotGlowL, this.shotFx.core, this.shotFx.labels);
     this.fitHQ();
   }
 
@@ -128,6 +131,7 @@ export class BattleView {
     this.unitGfx.clear();
     this.unitGlow.clear();
     this.prev.clear();
+    this.shotFx.reset();
     this.version = '';
   }
   /** Call right before each simulation step, for smooth movement between ticks. */
@@ -469,99 +473,23 @@ export class BattleView {
         py = p.y;
       });
     }
-    // shots
-    const f = this.fxG;
-    f.clear();
-    for (const s of b.shots) {
-      const visible = s.side === this.side || [s.x0, s.x1].length > 0;
-      if (!visible) continue;
-      const age = (b.t - s.t) / 0.35;
-      const a = Math.max(0, 1 - age);
-      f.moveTo(s.x0 * CELL, s.y0 * CELL).lineTo(s.x1 * CELL, s.y1 * CELL).stroke({ width: s.splash ? 1.6 : 1, color: DMG_COL[s.type] ?? 0xffffff, alpha: 0.75 * a });
-      if (s.splash) f.circle(s.x1 * CELL, s.y1 * CELL, CELL * (0.4 + s.splash * 0.5) * (0.6 + age)).stroke({ width: 1.5, color: DMG_COL.explosive!, alpha: 0.8 * a });
-    }
-    // floating damage labels (v1.6): [source group colour] value ×armour effectiveness.
-    // Hits by one group on one target within half a second merge into one label; labels on a target stack.
-    const LIFE = 1.1;
-    const merged = new Map<string, { x: number; y: number; a: number; t: number; type: DmgType; side: Side; group: number; mult: number; target: number }>();
-    for (let i = b.hits.length - 1; i >= 0; i--) {
-      const h = b.hits[i]!;
-      if (b.t - h.t >= LIFE) break;
-      const tu = b.units[h.target];
-      if (!tu || !(this.reveal || tu.side === this.side || b.seen[this.side].has(tu.id) || !tu.alive)) continue;
-      const key = `${h.target}|${h.group}|${h.type}|${Math.floor(h.t / 0.5)}`;
-      const m = merged.get(key);
-      if (m) {
-        m.a += h.a;
-        m.t = Math.max(m.t, h.t);
-      } else merged.set(key, { ...h });
-    }
-    const perTarget = new Map<number, number>();
-    let k = 0;
-    for (const h of [...merged.values()].sort((p, q) => q.t - p.t)) {
-      if (k >= 40) break;
-      const slot = perTarget.get(h.target) ?? 0;
-      if (slot >= 3) continue;
-      perTarget.set(h.target, slot + 1);
-      const age = (b.t - h.t) / LIFE;
-      let lab = this.dmgPool[k];
-      if (!lab) {
-        lab = new DmgLabel();
-        this.dmgPool.push(lab);
-        this.dmgL.addChild(lab);
-      }
-      const src = b.groups[h.group];
-      const own = !!src && h.side === this.side;
-      const gcol = own ? this.groupColour(h.group) : SIDE_COL[h.side];
-      lab.set(gcol, own, h.a >= 9.5 ? String(Math.round(h.a)) : h.a.toFixed(1), DMG_COL[h.type] ?? 0xffffff, h.mult);
-      const sc = (1 / Math.max(0.7, Math.min(2, this.view.s))) * 1.2;
-      lab.position.set(h.x * CELL, h.y * CELL - CELL * 0.45 - age * 14 - slot * 13 * sc);
-      lab.alpha = age < 0.6 ? 1 : 1 - ((age - 0.6) / 0.4) ** 2;
-      lab.scale.set(sc);
-      lab.visible = true;
-      k++;
-    }
-    for (; k < this.dmgPool.length; k++) this.dmgPool[k]!.visible = false;
-  }
-}
-
-const LABEL_STYLE = { fontFamily: 'Inter, sans-serif', fontSize: 11, fontWeight: '700' as const, fill: 0xffffff, stroke: { color: 0x000000, width: 3 } };
-
-/** One damage label: a swatch in the shooter's group colour, the damage (coloured by type), then the armour multiplier. */
-class DmgLabel extends Container {
-  private sw = new Graphics();
-  private val = new Text({ text: '', style: { ...LABEL_STYLE } });
-  private eff = new Text({ text: '', style: { ...LABEL_STYLE, fontSize: 9 } });
-  private key = '';
-  constructor() {
-    super();
-    for (const t of [this.val, this.eff]) {
-      t.anchor.set(0, 1);
-      t.resolution = 2;
-    }
-    this.addChild(this.sw, this.val, this.eff);
-  }
-  /** `own`: filled swatch in the group's colour; enemy shooters get a hollow swatch in their side colour. */
-  set(gcol: number, own: boolean, v: string, vcol: number, mult: number): void {
-    const m = mult.toFixed(2).replace(/0$/, '');
-    const key = `${gcol}|${own}|${v}|${vcol}|${m}`;
-    if (key === this.key) return;
-    this.key = key;
-    // effectiveness: green when the armour is weak to it, red when it resists
-    const ecol = mult >= 1.05 ? 0x7dff8a : mult <= 0.95 ? 0xff7b7b : 0xb8c4c6;
-    this.val.text = v;
-    this.val.style.fill = vcol;
-    this.eff.text = '×' + m;
-    this.eff.style.fill = ecol;
-    const S = 7;
-    const w = S + 3 + this.val.width + 2 + this.eff.width;
-    const x0 = -w / 2;
-    this.sw.clear();
-    if (own) this.sw.rect(x0, -S - 3, S, S).fill(gcol).stroke({ width: 1.5, color: 0x000000 });
-    else this.sw.rect(x0 - 0.5, -S - 3.5, S + 1, S + 1).stroke({ width: 3.5, color: 0x000000 }).rect(x0 + 0.5, -S - 2.5, S - 1, S - 1).stroke({ width: 1.6, color: gcol });
-    this.val.x = x0 + S + 3;
-    this.val.y = 0;
-    this.eff.x = this.val.x + this.val.width + 2;
-    this.eff.y = -1;
+    // shots, impacts and damage labels (v1.7), on the same smooth clock as the units (one tick behind the sim)
+    const vt = b.t - TICK * (1 - alpha);
+    this.shotFx.ingest(b.shots);
+    this.shotFx.draw(vt, this.view.s);
+    this.shotGlowL.visible = this.glow;
+    this.shotFx.drawLabels(
+      b.hits,
+      vt,
+      this.view.s,
+      (h) => {
+        const tu = b.units[h.target];
+        return !!tu && (this.reveal || tu.side === this.side || b.seen[this.side].has(tu.id) || !tu.alive);
+      },
+      (h) => {
+        const own = !!b.groups[h.group] && h.side === this.side;
+        return { col: own ? this.groupColour(h.group) : SIDE_COL[h.side], own };
+      },
+    );
   }
 }

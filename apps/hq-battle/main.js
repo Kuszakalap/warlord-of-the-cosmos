@@ -8,7 +8,7 @@ import { drawBlock } from '@/render/art/hqArt';
 import { BattleMap, MARGIN } from '@/sim/map';
 import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION } from '@/sim/battle';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';

@@ -3,7 +3,7 @@
 A top-down 2D game in which you are a mercenary general. Rulers of space kingdoms and empires hire you to attack and defend planets. You fight with procedurally generated, modular units, and you command them only through group objective orders.
 
 - **Design docs** live in the claude.ai Project "Warlord of the Cosmos". Start with `compass/00_READ_FIRST.md` and `spec/00_core_concept.md`. This repository holds **code only**.
-- **How to work in this repository:** [`docs/REPO.md`](docs/REPO.md). Read it before changing anything.
+- **How to work in this repository:** [`docs/REPO.md`](docs/REPO.md). Read it before changing anything. Coding sessions also load `CLAUDE.md`.
 
 ## Quick start
 

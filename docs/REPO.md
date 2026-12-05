@@ -37,6 +37,7 @@ Tests sit next to the code they test, as `*.test.ts`. Create folders when you fi
 4. **One drawing API.** Draw parts through the shared backend-neutral drawing API (`mk()` / `path()`; L5 ports it into `src/shared/draw/` first). Do not create a second one.
 5. **TypeScript strict.** `npm run check` (type-check plus tests) must pass before every push. Legacy JS (`apps/unit-chart/main.js`) is allowed but not type-checked. Port it to typed modules when you start using its parts.
 6. **Pinned versions.** Dependencies use exact versions. Upgrades go through the compass.
+7. **Every app shows its build stamp.** Call `showBuildStamp()` from `src/shared/build.ts` once at startup (or render `BUILD` yourself). It shows the commit and time, e.g. `41f2954 · 2026-12-05 16:39`, so the user and any conversation can confirm they are looking at the same version. Mention the stamp when you publish a playtest build.
 
 ## 3. Branches and merging
 

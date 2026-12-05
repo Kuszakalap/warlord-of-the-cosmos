@@ -1,3 +1,5 @@
+import { showBuildStamp } from '@/shared/build';
+showBuildStamp();
 // LEGACY TEMPLATE: Unit recognition chart v2 (compass, 2026-12-04).
 // Original part drawings for all unit types (mechs, starcraft, Behemoths, vehicles, carriers, humanoids).
 // Accepted as the starting graphics template (spec/00 §1.6). Plain JS, not type-checked.

@@ -57,7 +57,7 @@ Tests sit next to the code they test, as `*.test.ts`. Create folders when you fi
 ## 5. Starting a coding session
 
 1. Clone the repository and read this file.
-2. Run `npm ci`. It installs exactly what `package-lock.json` records.
+2. Run `npm ci`. It installs exactly what `package-lock.json` records. Node **22.12 or newer** is required: older versions silently skip Vite's native bundler binding (`.npmrc` sets `engine-strict`, so npm stops with a clear error instead).
 3. Run `npm run check`.
 4. Create or switch to your `<layer>/<topic>` branch.
 

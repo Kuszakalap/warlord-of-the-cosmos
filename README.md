@@ -8,7 +8,7 @@ A top-down 2D game in which you are a mercenary general. Rulers of space kingdom
 ## Quick start
 
 ```bash
-npm install        # Node 22 (see .nvmrc)
+npm ci             # needs Node 22.12 or newer (see .nvmrc); install once, again after dependency changes
 npm run check      # type-check + tests; must pass before every push
 npm run dev        # serves every app; open http://localhost:5173/<app>/
 npm run build      # builds each app into dist/<app>/ (publishable as a claude.ai artifact)

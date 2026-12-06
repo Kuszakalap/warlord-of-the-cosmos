@@ -8,7 +8,7 @@ import { drawBlock } from '@/render/art/hqArt';
 import { BattleMap, MARGIN } from '@/sim/map';
 import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION } from '@/sim/battle';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
@@ -579,14 +579,15 @@ function click(e) {
 }
 
 /* ---------- group icons: drag a group's icon to where it should go (D91 revised, user 2026-12-05) ----------
-   A see-through icon per group sits in the room the group is in. Drag it to another room: Move (Discover if
+   A see-through icon per group sits in the room the group is heading into next (D110): on a long move it jumps
+   room by room along the way until the group reaches its destination. Drag it to another room: Move (Discover if
    undiscovered, Clear if enemies are seen there). Drop it on an enemy: Attack. Drop it outside the HQ:
    Retreat through the nearest entrance. Drop it on a closed door (attackers): Breach that door (D105).
    Shift while dropping queues. Click an icon for its details and,
    for groups with manual room actions, the action buttons. */
 let marksSig = '', tokDrag = null, actSig = '';
 function tokenPos(g, idxInRoom) {
-  const r = B.groupRoom(g);
+  const r = B.stepRoom(g);
   const M = B.map;
   if (r >= 0) return { x: M.rooms[r].cx, y: M.rooms[r].cy, ox: 0, oy: (idxInRoom - 0.5) * 26 - 8 };
   const c = B.groupCentre(g);
@@ -618,7 +619,7 @@ function placeMarks() {
   for (const el of host.querySelectorAll('.tok')) {
     const g = B.groups[+el.dataset.g];
     if (!g) continue;
-    const r = B.groupRoom(g);
+    const r = B.stepRoom(g);
     const k = perRoom.get(r) ?? 0;
     perRoom.set(r, k + 1);
     if (tokDrag && tokDrag.gid === g.id && tokDrag.moved) continue;

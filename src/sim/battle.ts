@@ -30,7 +30,7 @@ import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '1.7';
+export const SIM_VERSION = '1.8';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -492,6 +492,33 @@ export class Battle {
     let best = -1;
     let bn = -1;
     for (const [r, n] of cnt) if (n > bn) [best, bn] = [r, n];
+    return best;
+  }
+  /**
+   * The room the group is heading into next on its way to its order's room (D110): the group's icon sits there
+   * and jumps room by room as the group advances. A group with nowhere to go returns the room it is in.
+   */
+  stepRoom(g: Group): number {
+    const M = this.map;
+    const here = this.groupRoom(g);
+    const dest = g.order ? g.room : -1;
+    if (dest < 0 || dest === here) return here;
+    const open = g.side === 'att';
+    const dist = M.roomDist([dest], open);
+    if (here < 0) {
+      // outside: the entrance room on the way
+      let best = -1;
+      for (const r of M.rooms) if (r.gate >= 0 && (dist[r.idx] ?? Infinity) < (best < 0 ? Infinity : dist[best]!)) best = r.idx;
+      return best >= 0 ? best : dest;
+    }
+    let best = here;
+    for (const di of M.rooms[here]!.doors) {
+      const D = M.doors[di]!;
+      if (open && !doorOpen(D.state)) continue;
+      if (D.state === 'sealed' && g.side === 'def') continue;
+      const v = D.a === here ? D.b : D.a;
+      if (v >= 0 && (dist[v] ?? Infinity) < (dist[best] ?? Infinity)) best = v;
+    }
     return best;
   }
   /** Enemy groups this side can see (D48). */

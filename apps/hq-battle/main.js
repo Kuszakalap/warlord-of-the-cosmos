@@ -6,9 +6,10 @@ import { mk, canvasPath } from '@/shared/draw';
 import { drawSoldier } from '@/render/art/soldierArt';
 import { drawBlock } from '@/render/art/hqArt';
 import { BattleMap, MARGIN } from '@/sim/map';
-import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION } from '@/sim/battle';
+import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION, isEngineer } from '@/sim/battle';
+import { newInvasion, endWave, nextWave, BETWEEN } from '@/sim/waves';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
@@ -238,9 +239,11 @@ $('pace').onchange = (e) => { S.pace = +e.target.value; };
 let B = null, view = null, curSetup = null, finalB = null, replay = null, speed = 1, acc = 0, lastT = 0, raf = 0, uiT = 0, lastSetup = null, followG = false;
 const mySide = () => S.side;
 
+let inv = null;
 async function startBattle(reuse) {
   const enemy = other(S.side);
   let setup = reuse;
+  closeRadial(); endPick();
   if (!setup) {
     const er = newRoster(enemy, S.bSeed + 1);
     aiFill(er);
@@ -248,7 +251,9 @@ async function startBattle(reuse) {
     const theirs = { roster: er, groups: autoGroups(er) };
     setup = { hq: S.hqSrc === 'json' ? H.importLayout(JSON.parse(S.json)) : H.aiHQ(S.hqSeed), seed: S.bSeed, pace: S.pace, att: S.side === 'att' ? mine : theirs, def: S.side === 'def' ? mine : theirs };
     lastSetup = { side: S.side, hqSrc: S.hqSrc, json: S.json, hqSeed: S.hqSeed, bSeed: S.bSeed, pace: S.pace, roster: JSON.stringify(roster), groups: JSON.stringify(groups) };
+    inv = newInvasion(setup);
   }
+  ended = false;
   curSetup = setup;
   replay = null;
   $('battle').classList.remove('replaying');
@@ -265,6 +270,7 @@ async function startBattle(reuse) {
   await view.init($('stage'));
   view.names = $('names').checked;
   view.glow = $('glow').checked;
+  view.why = $('why').checked;
   const mine = B.groups.filter((g) => g.side === S.side);
   view.selected = -1;
   marksSig = '';
@@ -310,11 +316,21 @@ $('fitV').onclick = () => { followG = false; $('focusG').setAttribute('aria-pres
 $('focusG').onclick = () => { followG = !followG; $('focusG').setAttribute('aria-pressed', String(followG)); };
 $('names').onchange = (e) => { if (view) view.names = e.target.checked; };
 $('glow').onchange = (e) => { if (view) view.glow = e.target.checked; };
+$('why').onchange = (e) => { if (view) view.why = e.target.checked; };
 $('quit').onclick = () => { cancelAnimationFrame(raf); $('battle').hidden = true; $('setup').hidden = false; renderSetup(); };
 
 function fmt(t) { const s = Math.max(0, Math.ceil(t)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 function renderTop() {
-  $('timer').textContent = fmt(B.timerMax - B.t);
+  const dev = B.deviceAlive();
+  $('timer').textContent = fmt(B.timeLeft) + (dev ? ' ⏸' : '');
+  $('wave').textContent = 'Wave ' + B.wave;
+  const st = [];
+  if (dev) st.push(['a', 'Timer stopped: anti-warp device']);
+  if (B.map.keySide === 'att') st.push(['a', 'Defences reprogrammed']);
+  if (B.lifeSupportDown) st.push(['a', 'Life support wrecked']);
+  if (!B.power) st.push(['', 'Blackout']);
+  const html = st.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join('');
+  if ($('hqst').innerHTML !== html) $('hqst').innerHTML = html;
   const show = S.side === 'def' || B.discovered[B.map.coreRoom] || B.capture > 0;
   $('capBar').style.width = (show ? B.capture * 100 : 0) + '%';
   $('capTxt').textContent = show ? Math.round(B.capture * 100) + ' %' : 'not found yet';
@@ -326,6 +342,7 @@ function orderText(g, o) {
   let t = ORDER_NAME[o.kind];
   if (o.kind === 'action') t = ACTIONS[o.action].n;
   if (o.kind === 'breach') return t + ' (' + doorName(o.door) + ')';
+  if (o.kind === 'setup') return `Set up in ${roomName(o.room)} against ${o.from < 0 ? 'the entrance' : roomName(o.from)}`;
   if (o.room !== undefined && o.room >= 0 && !['push', 'defend', 'retreat'].includes(o.kind)) t += ' → ' + B.map.rooms[o.room].name;
   if (o.group !== undefined) { const tg = B.groups[o.group]; t += ' → ' + (tg.side === S.side ? tg.name : 'enemy group'); }
   return t;
@@ -397,7 +414,7 @@ function renderInspect() {
       const fx = {};
       for (const fi of r.fixtures) { const f = M.fixtures[fi]; const n = H.FX_META[f.k].n + (f.toppled ? ' (on its side)' : f.destroyed ? ' (wrecked)' : ''); fx[n] = (fx[n] || 0) + 1; }
       html += `<div class="mute" style="font-size:13px">Fixtures: ${Object.entries(fx).map(([n, k]) => esc(k > 1 ? `${n} ×${k}` : n)).join(', ') || 'none'}</div>`;
-      html += `<p class="mute" style="font-size:12.5px">In this prototype the actions that work are: ${Object.values(ACTIONS).map((a) => a.n).join(', ')}. Right-click the room with a group selected.</p>`;
+      html += `<p class="mute" style="font-size:12.5px">In this prototype the actions that work are: ${Object.values(ACTIONS).map((a) => a.n).join(', ')}. Drop a group\'s icon on the room it is in for the action circle.</p>`;
     } else html += '<p class="mute" style="font-size:13px">Send a group in to find out what it is (Discover).</p>';
   } else {
     const g = B.groups[view.selected];
@@ -410,7 +427,7 @@ function renderInspect() {
         const state = !u.alive ? 'down' : u.retreated ? 'left the HQ' : u.channel ? (u.channel.kind === 'heal' ? 'healing' : u.channel.kind === 'breach' ? 'breaching' : 'working') : u.fallingBack ? 'falling back' : u.target >= 0 ? 'firing' : u.path.length > u.pathI ? 'moving' : 'in position';
         return `<div class="u"><b>${esc(u.name)}</b> · ${u.alive ? Math.ceil(u.hp) + ' HP' : '—'} · ${esc(state)}<br>${w ? esc(FORMS[w.k].n) + ' ' + esc(DMG_INFO[w.dmg].n) : ''} · ${esc(u.plan.name)}${ph}<br><span style="font-size:11.5px">${esc(planSummary(u.plan))} · cover ${esc(u.s.cover)} · ${esc(u.s.place)}</span></div>`;
       }).join('');
-    } else html = '<p class="mute" style="font-size:13.5px"><b>Drag a group\'s icon</b> to the room it should go to (an undiscovered room = discover it; a room with enemies = clear it), onto an enemy to attack, or outside the HQ to retreat through the nearest entrance. Hold Shift while dropping to queue. Groups do room actions on their own when needed; set a group to manual on its card, then click its icon for the buttons. Attackers must breach every door: <b>drop the group\'s icon on the door itself</b> to force it (Push also breaches on its own). Anyone can breach; a breaching tool is faster and destroys the door; forced doors can be relocked from the security office. Damage labels show the shooter\'s group colour, the damage, and how well it went through the armour (×1.3 green = strong, ×0.7 red = resisted).</p>';
+    } else html = '<p class="mute" style="font-size:13.5px"><b>Drag a group\'s icon</b> to the room it should go to (an undiscovered room = discover it; a room with enemies = clear it), onto an enemy to attack, or outside the HQ to retreat through the nearest entrance. Hold Shift while dropping to queue. <b>Drop a group\'s icon on its own room</b> for the action circle: <b>Set up…</b> (then click the neighbouring room enemies will come from: better aim and the first shot at enemies from there, worse aim at anything from elsewhere), Hold, and the room\'s special actions (cameras; for attackers Reprogram defences, Destroy life support, Install anti-warp). Drop another group on a <b>Setting up against</b> tag to set it up the same way. Minor room actions (flip tables…) are done automatically when needed, or are on the circle for groups set to manual. Attackers must breach every door: <b>drop the group\'s icon on the door itself</b> to force it (Push also breaches on its own). Anyone can breach; a breaching tool is faster and destroys the door; forced doors can be relocked from the security office. Damage labels show the shooter\'s group colour, the damage, and how well it went through the armour (×1.3 green = strong, ×0.7 red = resisted).</p>';
   }
   if (html !== inspSig) { inspSig = html; $('insp').innerHTML = html; }
 }
@@ -422,15 +439,32 @@ function renderLog() {
   $('log').innerHTML = ev.slice(-60).reverse().map((e) => `<div><b>${fmt(e.t)}</b>${esc(e.text)}</div>`).join('');
 }
 
+let ended = false;
+/** End of a wave (2026-12-06): either the invasion goes on with the next wave, or it is decided. */
 function showEnd() {
+  closeRadial(); endPick();
+  if (!ended) { ended = true; endWave(inv, B); }
   const o = B.outcome;
-  const win = (o === 'captured') === (S.side === 'att');
-  const title = o === 'captured' ? 'Command room taken' : o === 'repelled' ? 'Attack repelled' : 'Timer ran out';
-  const sub = o === 'captured' ? 'The attackers hold the command room: the planet is captured.' : o === 'repelled' ? 'No attackers are left inside the HQ. The invasion falls back to the planetside battle.' : 'Defender reinforcements arrive: the invasion fails.';
-  const r = B.result();
+  const over = !!inv.winner;
+  const win = over ? inv.winner === S.side : (o === 'repelled') === (S.side === 'def');
   const lost = (side) => B.units.filter((u) => u.side === side && u.kind === 'soldier' && !u.alive).length;
-  $('endBox').innerHTML = `<h2 style="color:${win ? 'var(--side)' : 'var(--w)'}">${win ? 'Victory' : 'Defeat'}: ${esc(title)}</h2><p class="mute">${esc(sub)}</p><p>Time ${fmt(r.elapsed)} · attackers lost ${lost('att')}, retreated ${r.retreated.length} · defenders lost ${lost('def')} · rooms discovered ${r.discoveredRooms}</p><div class="row"><button class="btn go" id="replay">Watch replay</button><button class="btn" id="again">Rematch (same setup)</button><button class="btn" id="back">Back to setup</button><button class="btn" id="look">Look at the map</button></div>`;
+  const defLeft = B.units.filter((u) => u.side === 'def' && u.kind === 'soldier' && u.alive).length;
+  const r = B.result();
+  let title, sub;
+  if (over && inv.winner === 'att') { title = 'Planet captured'; sub = o === 'captured' ? `The attackers hold the command room after ${inv.wave} wave${inv.wave > 1 ? 's' : ''}.` : 'No defenders are left: the HQ falls.'; }
+  else if (over) { title = 'Invasion defeated'; sub = o === 'timer_expired' || B.timeLeft - BETWEEN <= 0 ? 'The global timer ran out: defender reinforcements arrive.' : 'The attackers have no soldiers left to send.'; }
+  else { title = `Wave ${inv.wave} repelled`; sub = `No attackers are left inside. The HQ keeps its damage: ${defLeft} defender${defLeft === 1 ? '' : 's'} left, ${B.lifeSupportDown ? 'and with life support wrecked the wounded stay wounded.' : 'the wounded recover before the next wave.'}`; }
+  const left = inv.pool.reduce((a, b) => a + b, 0);
+  const hist = inv.history.map((h) => `<div>Wave ${h.wave}: ${h.outcome === 'repelled' ? 'repelled' : h.outcome === 'captured' ? 'captured the command room' : 'timer ran out'} in ${fmt(h.seconds)} · attackers lost ${h.attLost} of ${h.attSent}${h.attRetreated ? `, ${h.attRetreated} retreated` : ''} · defenders lost ${h.defLost}</div>`).join('');
+  const next = over ? '' : `<p class="mute" style="font-size:13.5px">Next wave: the attackers send up to ${inv.plan.flat().reduce((a, b) => a + b, 0)} more (${left} left in reserve, retreated soldiers included). ${BETWEEN} s of the global timer pass; ${fmt(Math.max(0, B.timeLeft - BETWEEN))} will be left.</p>`;
+  $('endBox').innerHTML = `<h2 style="color:${win ? 'var(--side)' : 'var(--w)'}">${over ? (win ? 'Victory' : 'Defeat') + ': ' : ''}${esc(title)}</h2><p class="mute">${esc(sub)}</p><p>This wave: ${fmt(r.elapsed)} · attackers lost ${lost('att')}, retreated ${r.retreated.length} · defenders lost ${lost('def')}</p><div class="waves">${hist}</div>${next}<div class="row">${over ? '' : '<button class="btn go" id="nextW">Next wave</button>'}<button class="btn ${over ? 'go' : ''}" id="replay">Watch replay</button><button class="btn" id="again">Restart invasion</button><button class="btn" id="back">Back to setup</button><button class="btn" id="look">Look at the map</button></div>`;
   $('end').style.display = 'flex';
+  if (!over) $('nextW').onclick = () => {
+    // colours picked during the battle carry over
+    const mineSpec = curSetup[S.side].groups;
+    B.groups.filter((g) => g.side === S.side).forEach((g, i) => { if (mineSpec[i]) mineSpec[i].color = g.color; });
+    startBattle(nextWave(inv, curSetup, B));
+  };
   $('again').onclick = () => rematch();
   $('replay').onclick = () => startReplay();
   $('back').onclick = () => $('quit').click();
@@ -456,8 +490,9 @@ function seekReplay(tick) {
   while (B.tickN < tick && !B.outcome) B.step();
   view.setBattle(B);
   view.reveal = $('rAll').checked;
-  marksSig = ''; groupsSig = ''; logN = -1;
+  marksSig = ''; groupsSig = ''; logN = -1; tagSig = '';
   $('marks').innerHTML = '';
+  $('stags').innerHTML = '';
   renderGroups(true);
 }
 $('rSeek').addEventListener('input', (e) => seekReplay(+e.target.value));
@@ -488,7 +523,7 @@ function bindStage() {
   const st = $('stage');
   st.addEventListener('contextmenu', (e) => e.preventDefault());
   st.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.tok') || e.target.closest('.actpop') || e.target.closest('.end')) return;
+    if (e.target.closest('.tok') || e.target.closest('.radial') || e.target.closest('.stag') || e.target.closest('.end')) return;
     if (e.button !== 0) return;
     st.setPointerCapture(e.pointerId);
     drag = { x: e.clientX, y: e.clientY, vx: view.view.x, vy: view.view.y, moved: false };
@@ -553,14 +588,20 @@ function pickAt(e) {
 }
 function hover(e) {
   const h = pickAt(e);
-  view.hoverRoom = h.room;
+  view.hoverRoom = pick ? (pick.nbrs.includes(h.room) ? h.room : -1) : h.room;
+  if (pick) {
+    const tip = $('tip');
+    if (pick.nbrs.includes(h.room)) { tip.innerHTML = `Set up against <b>${esc(roomName(h.room))}</b>`; tip.style.display = 'block'; tip.style.left = h.sx + 14 + 'px'; tip.style.top = h.sy + 14 + 'px'; }
+    else tip.style.display = 'none';
+    return;
+  }
   const tip = $('tip');
   let html = '';
   if (h.unit) {
     const u = h.unit;
     const mine = u.side === S.side;
     const g = B.groups[u.group];
-    html = `<b style="color:${mine && g ? g.color : hex(SIDE_COL[u.side])}">${mine ? esc(g?.name ?? '') : u.kind === 'turret' ? 'Turret' : 'Enemy soldier'}</b> · ${Math.ceil(u.hp)} HP${u.kind === 'soldier' ? `<br>${esc(BODIES[u.lo.body].n)} · ${esc(ARMOUR[u.lo.armour].n)}<br>${handTxt(u.lo.R)}${u.lo.L.kind !== 'both' ? ' · ' + handTxt(u.lo.L) : ''}` : ''}`;
+    html = `<b style="color:${mine && g ? g.color : hex(SIDE_COL[u.side])}">${mine && g ? esc(g.name) : u.kind === 'soldier' ? 'Enemy soldier' : esc(u.name)}</b> · ${Math.ceil(u.hp)} HP${u.kind === 'soldier' ? `<br>${esc(BODIES[u.lo.body].n)} · ${esc(ARMOUR[u.lo.armour].n)}<br>${handTxt(u.lo.R)}${u.lo.L.kind !== 'both' ? ' · ' + handTxt(u.lo.L) : ''}` : ''}`;
   } else if (h.room >= 0) {
     const r = B.map.rooms[h.room];
     html = S.side === 'def' || B.discovered[r.idx] ? `<b>${esc(r.name)}</b>${r.mods.length ? ' · ' + r.mods.map((m) => esc(H.MODS[m].n)).join(', ') : ''}` : '<b>Undiscovered room</b>';
@@ -574,6 +615,11 @@ function hover(e) {
 }
 function click(e) {
   const h = pickAt(e);
+  if (pick) {
+    if (pick.nbrs.includes(h.room)) { B.issue(pick.gid, { kind: 'setup', room: pick.room, from: h.room }, pick.shift); renderGroups(true); }
+    endPick();
+    return;
+  }
   if (h.unit && h.unit.side === S.side && h.unit.group >= 0) { selectGroup(h.unit.group); return; }
   if (h.room >= 0) { inspectRoom = h.room; renderInspect(); }
 }
@@ -600,7 +646,7 @@ function updateMarks() {
   const sig = mine.map((g) => `${g.id}:${g.color}:${g.acts}:${g.id === view.selected}`).join('|');
   if (sig !== marksSig) {
     marksSig = sig;
-    host.innerHTML = mine.map((g) => `<div class="tok ${g.id === view.selected ? 'sel' : ''}" data-g="${g.id}" style="--gc:${g.color}" role="button" tabindex="0" aria-label="${esc(g.name)}: drag to a room to move"><span class="nm">${esc(shortName(g))}</span><span class="ct"></span></div>`).join('') + '<div class="actpop" id="actpop"></div><div class="droptip" id="droptip"></div>';
+    host.innerHTML = mine.map((g) => `<div class="tok ${g.id === view.selected ? 'sel' : ''}" data-g="${g.id}" style="--gc:${g.color}" role="button" tabindex="0" aria-label="${esc(g.name)}: drag to a room to move, or onto its own room for actions"><span class="nm">${esc(shortName(g))}</span><span class="ct"></span></div>`).join('') + '<div class="droptip" id="droptip"></div>';
   }
   for (const el of host.querySelectorAll('.tok')) {
     const g = B.groups[+el.dataset.g];
@@ -610,7 +656,7 @@ function updateMarks() {
     const txt = `${m.length}${g.state === 'fighting' ? ' ✦' : busy ? ' ⋯' : g.pending ? ' ·' : ''}`;
     if (ct.textContent !== txt) ct.textContent = txt;
   }
-  renderActPop();
+  renderTags();
   placeMarks();
 }
 function placeMarks() {
@@ -628,41 +674,32 @@ function placeMarks() {
     el.dataset.y = v.y + p.y * C + p.oy;
     el.style.transform = `translate(${(+el.dataset.x).toFixed(1)}px,${(+el.dataset.y).toFixed(1)}px) translate(-50%,-50%)`;
   }
-  const pop = $('actpop');
-  if (pop && pop.dataset.g) {
-    const el = host.querySelector(`.tok[data-g="${pop.dataset.g}"]`);
-    if (el) pop.style.transform = `translate(${(+el.dataset.x).toFixed(1)}px,${(+el.dataset.y + 16).toFixed(1)}px) translate(-50%,0)`;
+  // set-up tags sit between the room's centre and the watched door
+  for (const el of $('stags').children) {
+    const room = +el.dataset.room, from = +el.dataset.from, k = +el.dataset.k;
+    const R = B.map.rooms[room];
+    if (!R) continue;
+    const doors = B.setupDoors(room, from);
+    let x = R.cx, y = R.cy;
+    if (doors.length) { const D = B.map.doors[doors[0]]; const mx = (D.p0[0] + D.p1[0]) / 2, my = (D.p0[1] + D.p1[1]) / 2; x += (mx - x) * 0.45; y += (my - y) * 0.45; }
+    el.style.transform = `translate(${(v.x + x * C).toFixed(1)}px,${(v.y + y * C + k * 22).toFixed(1)}px) translate(-50%,-50%)`;
   }
-}
-/** Room-action buttons under the selected group's icon (manual groups, or to force an action now). */
-function renderActPop() {
-  const pop = $('actpop');
-  if (!pop) return;
-  const g = B.groups[view.selected];
-  let html = '';
-  if (g && g.side === S.side && B.members(g).length) {
-    const r = B.groupRoom(g);
-    const acts = r >= 0 ? B.actionsFor(g, r) : [];
-    html = acts.map((k) => `<button class="pa" data-a="${k}" data-r="${r}">${esc(ACTIONS[k].n)}</button>`).join('');
-    if (g.acts === 'auto' && acts.length) html = `<span class="mute">auto: </span>` + html;
-  }
-  const sig = (g?.id ?? -1) + html;
-  if (sig === actSig) return;
-  actSig = sig;
-  pop.innerHTML = html;
-  pop.dataset.g = html ? String(g.id) : '';
-  pop.style.display = html ? 'flex' : 'none';
+  if (radial) placeRadial();
 }
 /** What dropping a group's icon at this point would order. */
 function dropOrder(g, e) {
   const h = pickAt(e);
   const M = B.map;
+  // a "Setting up against" tag: join that set-up (2026-12-06)
+  const tag = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.classList?.contains('stag'));
+  if (tag) { const room = +tag.dataset.room, from = +tag.dataset.from; return { o: { kind: 'setup', room, from }, txt: `Set up the same way: in ${roomName(room)} against ${from < 0 ? 'the entrance' : roomName(from)}`, tag }; }
   if (h.unit && h.unit.side !== S.side && h.unit.group >= 0) return { o: { kind: 'attack', group: h.unit.group }, txt: 'Attack this enemy group' };
   const door = doorAt(h.p);
   if (door >= 0) return { o: { kind: 'breach', door }, txt: 'Breach this door (' + doorName(door) + ')', door };
   if (h.room >= 0) {
     const r = h.room;
-    if (r === B.groupRoom(g) && !(g.order && g.order.room !== undefined && g.order.room !== r)) return { o: { kind: 'hold', room: r }, txt: 'Hold here' };
+    // its own room: the action circle (set up, hold, cameras, room actions)
+    if (r === B.groupRoom(g)) return { radial: r, txt: 'Actions in ' + roomName(r) + ': set up, hold, room actions' };
     const undisc = S.side === 'att' && !B.discovered[r];
     const enemies = [...B.seen[S.side]].some((id) => B.roomOf(B.units[id]) === r);
     const name = undisc ? 'the undiscovered room' : M.rooms[r].name;
@@ -680,8 +717,6 @@ function dropOrder(g, e) {
 function bindTokens() {
   const host = $('marks');
   host.addEventListener('pointerdown', (e) => {
-    const pa = e.target.closest('.pa');
-    if (pa) { const g = B.groups[view.selected]; if (g) { B.issue(g.id, { kind: 'action', room: +pa.dataset.r, action: pa.dataset.a }, e.shiftKey); renderGroups(true); } e.stopPropagation(); return; }
     const t = e.target.closest('.tok');
     if (!t) return;
     e.preventDefault(); e.stopPropagation();
@@ -701,7 +736,8 @@ function bindTokens() {
     view.hoverRoom = d && d.door !== undefined ? -1 : h.room;
     view.hoverDoor = d && d.door !== undefined ? d.door : -1;
     const tip = $('droptip');
-    tip.textContent = d ? d.txt + (e.shiftKey ? ' (queued)' : '') : (S.side === 'att' ? 'Drop on a room, a door to breach it, an enemy, or outside to retreat' : 'Drop on a room, an enemy, or outside');
+    tip.textContent = d ? d.txt + (e.shiftKey && !d.radial ? ' (queued)' : '') : (S.side === 'att' ? 'Drop on a room, a door to breach it, an enemy, or outside to retreat' : 'Drop on a room, an enemy, or outside');
+    document.querySelectorAll('.stag').forEach((el) => el.classList.toggle('hot', !!d && d.tag === el));
     tip.style.display = 'block';
     const tw = tip.offsetWidth, sw = host.clientWidth;
     tip.style.transform = `translate(${sx + 14 + tw > sw ? sx - 14 - tw : sx + 14}px,${sy + 16}px)`;
@@ -718,11 +754,121 @@ function bindTokens() {
     const g = B.groups[d.gid];
     if (!d.moved) { selectGroup(d.gid); return; }
     const o = e.type === 'pointerup' ? dropOrder(g, e) : null;
-    if (o) { B.issue(g.id, o.o, e.shiftKey); renderGroups(true); }
+    document.querySelectorAll('.stag.hot').forEach((el) => el.classList.remove('hot'));
+    if (o && o.radial !== undefined) { const { sx, sy } = local(e); openRadial(g, o.radial, sx, sy); }
+    else if (o) { B.issue(g.id, o.o, e.shiftKey); renderGroups(true); }
     placeMarks();
   };
   host.addEventListener('pointerup', end);
   host.addEventListener('pointercancel', end);
+}
+
+/* ---------- action circle (2026-12-06): drop a group's icon on its own room ----------
+   Buttons spread evenly round a circle, symmetric about the vertical axis whatever their number:
+   an odd count puts one at the top, an even count pairs them left and right. */
+let radial = null, pick = null;
+const roomName = (r) => (r < 0 ? 'outside' : S.side === 'def' || B.discovered[r] ? B.map.rooms[r].name : 'unknown room');
+function setupNbrs(g, room) {
+  const R = B.map.rooms[room];
+  return R.nbrs.filter((n) => B.setupDoors(room, n).length && (S.side === 'def' || B.knownShape[n]));
+}
+function radialItems(g, room) {
+  const R = B.map.rooms[room];
+  const items = [{ label: 'Hold here', title: 'Stay in this room', run: (q) => B.issue(g.id, { kind: 'hold', room }, q) }];
+  if (setupNbrs(g, room).length) items.push({ label: 'Set up…', title: 'Expect enemies from a neighbouring room: pick it next. Better aim and the first shot at enemies from there, worse aim at enemies from anywhere else.', run: (q) => startPick(g, room, q) });
+  if (R.gate >= 0) items.push({ label: 'Set up: entrance', title: 'Expect enemies through this room\'s entrance', run: (q) => B.issue(g.id, { kind: 'setup', room, from: -1 }, q) });
+  for (const k of B.actionsFor(g, room)) {
+    const A = ACTIONS[k];
+    if (!A.manual && g.acts !== 'manual') continue; // minor actions are on the circle only for manual groups
+    let label = A.n, title = A.n;
+    if (k === 'camera') {
+      const eng = B.members(g).some((u) => isEngineer(u.lo));
+      label = eng ? 'Hidden camera' : 'Set up camera';
+      title = eng ? 'Your engineer hides it: it cannot be destroyed or seen by the attackers, but takes twice as long (12 s)' : 'Shows every enemy in this room until the attackers destroy it (6 s)';
+    }
+    if (k === 'reprogram') title = 'Repairs every turret and turns it on the defenders, cameras feed you, locks answer to you: the defenders have to force doors (24 s, 12 s with a hacking kit)';
+    if (k === 'antiwarp') title = 'Stops the global timer while the device stands (30 s). Removed when this wave ends.';
+    if (k === 'wreck') title = 'Wounded defenders can no longer recover between waves (15 s)';
+    if (k === 'restore') title = 'Turrets, cameras and locks answer to the defenders again (12 s)';
+    items.push({ label, title, special: !!A.manual, run: (q) => B.issue(g.id, { kind: 'action', room, action: k }, q) });
+  }
+  return items;
+}
+function openRadial(g, room, sx, sy) {
+  endPick();
+  radial = { gid: g.id, room, sx, sy, items: radialItems(g, room) };
+  const el = $('radial');
+  el.hidden = false;
+  el.style.setProperty('--gc', g.color);
+  const n = radial.items.length;
+  const R = 70 + Math.max(0, n - 6) * 9;
+  radial.R = R;
+  el.innerHTML = `<div class="ring" style="width:${R * 2}px;height:${R * 2}px"></div><div class="hub">${esc(g.name.length > 16 ? g.name.slice(0, 15) + '…' : g.name)}<small>${esc(roomName(room))} · Esc closes</small></div>` +
+    radial.items.map((it, i) => `<button class="it ${it.special ? 'special' : ''}" data-i="${i}" title="${esc(it.title)}">${esc(it.label)}</button>`).join('');
+  el.querySelectorAll('.it').forEach((b) => (b.onclick = (e) => { const it = radial.items[+b.dataset.i]; const q = e.shiftKey; closeRadial(); it.run(q); renderGroups(true); }));
+  placeRadial();
+  el.querySelector('.it')?.focus();
+}
+function placeRadial() {
+  const el = $('radial');
+  const st = $('stage');
+  const R = radial.R;
+  // keep the whole circle on screen
+  const cx = Math.min(Math.max(radial.sx, R + 70), st.clientWidth - R - 70);
+  const cy = Math.min(Math.max(radial.sy, R + 24), st.clientHeight - R - 24);
+  el.querySelector('.ring').style.left = cx + 'px';
+  el.querySelector('.ring').style.top = cy + 'px';
+  el.querySelector('.hub').style.left = cx + 'px';
+  el.querySelector('.hub').style.top = cy + 'px';
+  const n = radial.items.length;
+  const step = (Math.PI * 2) / n;
+  const start = -Math.PI / 2 + (n % 2 === 0 ? step / 2 : 0);
+  el.querySelectorAll('.it').forEach((b, i) => {
+    const a = start + i * step;
+    b.style.left = cx + Math.cos(a) * R + 'px';
+    b.style.top = cy + Math.sin(a) * R + 'px';
+  });
+}
+function closeRadial() {
+  radial = null;
+  const el = $('radial');
+  if (el) { el.hidden = true; el.innerHTML = ''; }
+}
+function startPick(g, room, shift) {
+  pick = { gid: g.id, room, nbrs: setupNbrs(g, room), shift };
+  view.pickRooms = pick.nbrs;
+  const bar = $('pickbar');
+  bar.style.setProperty('--gc', g.color);
+  bar.innerHTML = `Set up <b>${esc(g.name)}</b> in ${esc(roomName(room))}: click the neighbouring room enemies will come from · Esc cancels`;
+  bar.style.display = 'block';
+}
+function endPick() {
+  pick = null;
+  if (view) view.pickRooms = [];
+  const bar = $('pickbar');
+  if (bar) bar.style.display = 'none';
+}
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeRadial(); endPick(); } });
+$('stage').addEventListener('pointerdown', (e) => { if (radial && !e.target.closest('.radial')) closeRadial(); }, true);
+/** "Setting up against: …" tags, one per room and direction, with the colours of the groups in it. */
+let tagSig = '';
+function renderTags() {
+  const host = $('stags');
+  const map = new Map();
+  for (const g of B.groups) {
+    if (g.side !== S.side || !B.members(g).length) continue;
+    const o = g.pending ? g.pending.order : g.order;
+    if (!o || o.kind !== 'setup') continue;
+    const key = o.room + ':' + (o.from ?? -1);
+    if (!map.has(key)) map.set(key, { room: o.room, from: o.from ?? -1, cols: [] });
+    map.get(key).cols.push(g.color);
+  }
+  const perRoom = new Map();
+  const tags = [...map.values()].map((t) => { const k = perRoom.get(t.room) ?? 0; perRoom.set(t.room, k + 1); return { ...t, k }; });
+  const sig = JSON.stringify(tags);
+  if (sig === tagSig) return;
+  tagSig = sig;
+  host.innerHTML = tags.map((t) => `<div class="stag" data-room="${t.room}" data-from="${t.from}" data-k="${t.k}" title="Drop another group's icon here to set it up the same way">${t.cols.map((c) => `<i style="--c:${c}"></i>`).join('')}Setting up against: ${esc(t.from < 0 ? 'the entrance' : roomName(t.from))}</div>`).join('');
 }
 
 // version stamp: app and simulation must match (a stale cache or local checkout can mix them)

@@ -15,7 +15,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-u
 h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.15}
 button,input,select,textarea{font:inherit;color:inherit}
 [hidden]{display:none!important}
-#battle.replaying .marks,#battle.replaying .gcard .acts,#battle.replaying #quit{display:none!important}
+#battle.replaying .marks,#battle.replaying .stags,#battle.replaying .radial,#battle.replaying .gcard .acts,#battle.replaying #quit{display:none!important}
 .btn{color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:36px;padding:0 12px;cursor:pointer}
 .btn:hover{color:var(--ink);border-color:#2d454d}
 .btn[aria-pressed=true]{color:#03140f;background:var(--side);border-color:var(--side)}
@@ -103,6 +103,24 @@ table.groups input[type=text]{width:100%}
 .actpop .pa{font:500 12px Inter,sans-serif;border-radius:999px;padding:3px 9px;border:1px solid #fff6;background:rgba(6,10,13,.9);color:#fff;cursor:pointer}
 .actpop .pa:hover{background:#fff;color:#060a0d}
 .droptip{position:absolute;left:0;top:0;display:none;pointer-events:none;background:rgba(6,10,13,.94);border:1px solid var(--gc);color:#fff;border-radius:6px;padding:4px 8px;font-size:12.5px;white-space:nowrap;z-index:10}
+.radial{position:absolute;left:0;top:0;width:0;height:0;z-index:12;pointer-events:none}
+.radial .hub{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;min-width:74px;max-width:120px;text-align:center;padding:6px 8px;border-radius:999px;background:rgba(6,10,13,.92);border:1.5px solid var(--gc);color:#fff;font:600 12px 'Chakra Petch',sans-serif;line-height:1.2;box-shadow:0 4px 18px #000a}
+.radial .hub small{display:block;font:400 11px Inter,sans-serif;color:var(--mute)}
+.radial .ring{position:absolute;transform:translate(-50%,-50%);border-radius:50%;border:1px dashed color-mix(in srgb,var(--gc) 55%,transparent);pointer-events:none}
+.radial .it{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;cursor:pointer;white-space:nowrap;font:500 12px Inter,sans-serif;padding:5px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--gc) 70%,#fff);background:rgba(8,17,26,.95);color:#fff;box-shadow:0 2px 10px #0009;min-height:30px}
+.radial .it:hover,.radial .it:focus-visible{background:var(--gc);color:#060a0d;outline:none}
+.radial .it.special{border-style:double;border-width:3px}
+.stags{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}
+.stag{position:absolute;left:0;top:0;pointer-events:auto;display:flex;gap:5px;align-items:center;padding:2px 7px;border-radius:5px;border:1px dashed #fff9;background:rgba(6,10,13,.78);color:#fff;font:500 11px Inter,sans-serif;white-space:nowrap;text-shadow:0 1px 2px #000}
+.stag i{width:8px;height:8px;border-radius:50%;background:var(--c);display:inline-block}
+.stag.hot{border-style:solid;border-color:#ffd166;background:rgba(40,30,6,.9)}
+.pickbar{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:12;background:rgba(6,10,13,.95);border:1.5px solid var(--gc,#ffd166);border-radius:8px;padding:6px 12px;font-size:13px;color:#fff;display:none;max-width:90%}
+.hqst{display:flex;gap:6px;flex-wrap:wrap}
+.hqst span{font:500 12px Inter,sans-serif;padding:2px 7px;border-radius:5px;border:1px solid var(--line);color:var(--ink)}
+.hqst span.a{border-color:var(--att);color:var(--att)}
+.hqst span.d{border-color:var(--def);color:var(--def)}
+.waves{font-size:13px;color:var(--mute);margin:8px 0;border-top:1px solid var(--line);padding-top:6px}
+.waves div{padding:1px 0}
 .gcard .o{font-size:12.5px;color:var(--mute);margin-top:2px}
 .gcard .o em{color:var(--w);font-style:normal}
 .gcard .hp{display:flex;gap:2px;margin-top:5px}
@@ -169,18 +187,23 @@ table.groups input[type=text]{width:100%}
 <div id="battle" hidden>
   <div class="top">
     <h1>HQ battle</h1><span class="badge" id="bSide"></span>
-    <span class="timer" id="timer" title="Time until defender reinforcements arrive">15:00</span>
+    <span class="badge" id="wave" style="background:var(--w)">Wave 1</span>
+    <span class="timer" id="timer" title="Global timer: time until defender reinforcements arrive. It keeps running across waves.">15:00</span>
+    <span class="hqst" id="hqst"></span>
     <span class="cap">Command room <span class="bar"><i id="capBar"></i></span><span id="capTxt">0 %</span></span>
     <div class="grp" role="group" aria-label="Speed"><button class="btn sm" data-sp="0" title="Pause (Space): a development crutch">❚❚</button><button class="btn sm" data-sp="0.5">½×</button><button class="btn sm" data-sp="1" aria-pressed="true">1×</button><button class="btn sm" data-sp="2">2×</button><button class="btn sm" data-sp="4">4×</button></div>
     <div class="grp" id="rbar" hidden><span class="badge" style="background:var(--w)">Replay</span><input type="range" id="rSeek" min="0" max="1" value="0" step="1" aria-label="Replay position" style="width:220px"><span class="mute" id="rTime" style="font-size:13px;font-variant-numeric:tabular-nums"></span><label class="mute" style="font-size:13px"><input type="checkbox" id="rAll" checked> Show everything</label><button class="btn sm" id="rExit">Exit replay</button></div>
-    <div class="grp"><button class="btn sm" id="fitV">Fit HQ</button><button class="btn sm" id="focusG">Follow group</button><label class="mute" style="font-size:13px"><input type="checkbox" id="names" checked> Names</label><label class="mute" style="font-size:13px"><input type="checkbox" id="glow" checked> Glow</label><button class="btn sm" id="quit">Back to setup</button></div>
+    <div class="grp"><button class="btn sm" id="fitV">Fit HQ</button><button class="btn sm" id="focusG">Follow group</button><label class="mute" style="font-size:13px"><input type="checkbox" id="names" checked> Names</label><label class="mute" style="font-size:13px"><input type="checkbox" id="glow" checked> Glow</label><label class="mute" style="font-size:13px" title="Debug overlay: what each soldier is doing and why (only the selected group's when a group is selected)"><input type="checkbox" id="why"> Why</label><button class="btn sm" id="quit">Back to setup</button></div>
   </div>
   <div class="wrap">
     <aside class="pane" id="groups" aria-label="Your groups"></aside>
     <div class="stage" id="stage">
       <div class="tip" id="tip"></div>
+      <div class="stags" id="stags" aria-label="Set-ups"></div>
       <div class="marks" id="marks" aria-label="Orders"></div>
-      <div class="hint" id="hint"><b>Drag a group icon</b> to a room to move · onto an enemy to attack · outside to retreat · <b>Shift</b> queues · click an icon: details · drag the map: pan · wheel: zoom · <b>Space</b>: pause</div>
+      <div class="radial" id="radial" hidden></div>
+      <div class="pickbar" id="pickbar" role="status"></div>
+      <div class="hint" id="hint"><b>Drag a group icon</b> to a room to move · onto its <b>own room</b> for the action circle (set up, cameras, room actions) · onto a <b>Setting up</b> tag to join it · onto an enemy to attack · outside to retreat · <b>Shift</b> queues · <b>Space</b>: pause</div>
       <div class="end" id="end"><div class="box" id="endBox"></div></div>
     </div>
     <aside id="side"><div id="insp" class="insp"></div><div id="log" aria-live="polite"></div></aside>

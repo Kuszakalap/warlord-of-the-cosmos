@@ -30,11 +30,19 @@ import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '1.8';
+export const SIM_VERSION = '1.9';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
 export const TIMER = 15 * 60; // D14 standalone test value
+/** Set-up hit chance against enemies from the watched direction / from elsewhere (2026-12-06, proposal). */
+export const SETUP_FRONT = 1.5;
+export const SETUP_FLANK = 0.7;
+/** Lobbed shells against a target behind hard / soft cover (2026-12-06, proposal; was no effect). */
+export const LOB_COVER = { hard: 0.6, soft: 0.85 };
+/** AI defender: how many rooms its groups set up in (command room first). */
+export let DEF_ROOMS = 1;
+export const setDefRooms = (n: number) => (DEF_ROOMS = n);
 export const other = (s: Side): Side => (s === 'att' ? 'def' : 'att');
 
 export type OrderKind =
@@ -54,7 +62,8 @@ export type OrderKind =
   | 'fallback'
   | 'regroup'
   | 'stop'
-  | 'breach';
+  | 'breach'
+  | 'setup';
 export interface Order {
   kind: OrderKind;
   room?: number;
@@ -63,6 +72,8 @@ export interface Order {
   action?: ActionKey;
   /** Breach orders: the door to force (D105). */
   door?: number;
+  /** Set-up orders: the neighbouring room enemies are expected from (-1 = outside, through the entrance). */
+  from?: number;
 }
 export const ORDER_NAME: Record<OrderKind, string> = {
   move: 'Move to',
@@ -82,19 +93,23 @@ export const ORDER_NAME: Record<OrderKind, string> = {
   regroup: 'Regroup',
   stop: 'Stop',
   breach: 'Breach door',
+  setup: 'Set up',
 };
 export type GroupState = 'idle' | 'moving' | 'fighting' | 'channelling' | 'holding' | 'done' | 'blocked';
 
 /* ---------- room actions (starter set, spec/05 §4.14) ---------- */
-export type ActionKey = 'flip' | 'topple' | 'patch' | 'seal' | 'relock' | 'sabotage' | 'restart' | 'hack';
+export type ActionKey = 'flip' | 'topple' | 'patch' | 'seal' | 'relock' | 'sabotage' | 'restart' | 'hack' | 'camera' | 'reprogram' | 'restore' | 'wreck' | 'antiwarp';
 export interface ActionDef {
   n: string;
+  /** Room functions the action is offered in ('*' = any room). */
   fns: string[];
   side: Side | 'both';
   time: number;
   tool?: ToolKey;
   /** Quick action a unit may do on its own (D74). */
   quick?: boolean;
+  /** Never automatic: only when the controller orders it (2026-12-06). */
+  manual?: boolean;
 }
 export const ACTIONS: Record<ActionKey, ActionDef> = {
   flip: { n: 'Flip tables', fns: ['dining'], side: 'both', time: 3, quick: true },
@@ -105,7 +120,15 @@ export const ACTIONS: Record<ActionKey, ActionDef> = {
   sabotage: { n: 'Sabotage generator', fns: ['generator'], side: 'att', time: 6 },
   restart: { n: 'Restart generator', fns: ['generator'], side: 'def', time: 8 },
   hack: { n: 'Hack feed', fns: ['security'], side: 'att', time: 6, tool: 'hacker' },
+  // ordered-only room actions (2026-12-06, proposals for the numbers)
+  camera: { n: 'Set up camera', fns: ['*'], side: 'def', time: 6, manual: true },
+  reprogram: { n: 'Reprogram defences', fns: ['security'], side: 'att', time: 24, manual: true },
+  restore: { n: 'Restore security', fns: ['security'], side: 'def', time: 12, manual: true },
+  wreck: { n: 'Destroy life support', fns: ['lifesupport'], side: 'att', time: 15, manual: true },
+  antiwarp: { n: 'Install anti-warp', fns: ['generator'], side: 'att', time: 30, manual: true },
 };
+/** Engineers (engineer rig or repair tool) put up hidden cameras (2026-12-06). */
+export const isEngineer = (lo: Loadout): boolean => lo.body === 'engineer' || toolOf(lo) === 'repair';
 
 /* ---------- entities ---------- */
 export interface Weapon {
@@ -124,7 +147,8 @@ export interface Channel {
 export interface Unit {
   id: number;
   side: Side;
-  kind: 'soldier' | 'turret';
+  /** Soldiers, turrets, placed cameras and the attackers' anti-warp device. */
+  kind: 'soldier' | 'turret' | 'camera' | 'device';
   group: number;
   typeId: number;
   lo: Loadout;
@@ -172,6 +196,16 @@ export interface Unit {
   s: Settings;
   /** Turret fixture index. */
   fx: number;
+  /** Who damaged this unit recently: unit id → time (shoot back, AI v2). */
+  hitBy: Map<number, number>;
+  /** Seconds before the first shot at a new target (flanked set-up, AI v2). */
+  reactT: number;
+  /** Hidden camera: enemies never see it (engineers, 2026-12-06). */
+  hidden: boolean;
+  /** What the soldier is doing and why, for the debug overlay (D109). Not used by the simulation. */
+  why: string;
+  /** Seconds spent at its set-up post (within 2.5 cells of it). */
+  postT: number;
 }
 export interface Group {
   id: number;
@@ -199,6 +233,8 @@ export interface Group {
   color: string;
   /** Room actions: done automatically when needed, or only when ordered (D93). */
   acts: 'auto' | 'manual';
+  /** Set up against a neighbouring room (2026-12-06): the watched doors. */
+  setup: { room: number; from: number; doors: number[] } | null;
 }
 export interface OrderLogEntry {
   /** Step number (Battle.tickN) at which the order was given. */
@@ -240,6 +276,25 @@ export interface BattleSetup {
   timer?: number;
   /** Prototype tuning knob (playtest, D69): multiplies movement speed and damage. 1 = spec/03 numbers. */
   pace?: number;
+  /** State carried over from earlier waves of the same invasion (2026-12-06). */
+  carry?: Carry;
+}
+/** What one attack leaves behind for the next wave (D14: the HQ remembers its state). */
+export interface Carry {
+  /** 1 = first wave. */
+  wave: number;
+  /** Global timer left when this wave starts. */
+  timeLeft: number;
+  lifeSupportDown: boolean;
+  /** Hit points of the surviving defenders, in deployment order (setup.def counts already exclude the dead). */
+  defHp: number[];
+  doors: string[];
+  fixtures: { destroyed: boolean; toppled: boolean }[];
+  /** Turret fixtures whose turret is destroyed. */
+  deadTurrets: number[];
+  cameras: { x: number; y: number; hidden: boolean }[];
+  discovered: number[];
+  patchUses: [number, number][];
 }
 export type Outcome = 'captured' | 'repelled' | 'timer_expired' | null;
 
@@ -261,6 +316,13 @@ export class Battle {
   outcome: Outcome = null;
   timerMax: number;
   readonly pace: number;
+  /** Global timer left (D13); stops while an anti-warp device stands. */
+  timeLeft: number;
+  wave: number;
+  /** Life-support equipment wrecked: wounded defenders don't recover between waves (2026-12-06). */
+  lifeSupportDown = false;
+  /** Enemies seen by the soldiers in each room, per side (D107). */
+  roomVis: Record<Side, Map<number, Set<number>>> = { att: new Map(), def: new Map() };
   events: BattleEvent[] = [];
   shots: ShotFx[] = [];
   /** Enemy unit ids each side can see (D48). */
@@ -288,14 +350,24 @@ export class Battle {
     this.map = new BattleMap(setup.hq);
     this.rng = rng(setup.seed);
     this.timerMax = setup.timer ?? TIMER;
+    this.timeLeft = setup.carry?.timeLeft ?? this.timerMax;
+    this.wave = setup.carry?.wave ?? 1;
     this.pace = setup.pace ?? 1;
     this.discovered = new Uint8Array(this.map.rooms.length);
     this.knownShape = new Uint8Array(this.map.rooms.length);
     for (const e of this.map.entryRooms) this.knownShape[e] = 1;
     this.sideRoomOf = new Int16Array(0);
+    if (setup.carry) this.applyCarry(setup.carry);
     this.deploy('def', setup.def);
     this.deploy('att', setup.att);
     this.spawnTurrets();
+    if (setup.carry) {
+      setup.carry.defHp.forEach((hp, k) => {
+        const u = this.units.filter((x) => x.side === 'def' && x.kind === 'soldier')[k];
+        if (u) u.hp = Math.max(1, Math.min(u.maxHp, hp));
+      });
+      for (const c of setup.carry.cameras) this.spawnObject('camera', 'def', c.x, c.y, 25, c.hidden);
+    }
     for (const g of this.groups) if (g.side === 'def') g.order = { kind: 'hold', room: g.room };
     this.vision();
   }
@@ -328,6 +400,7 @@ export class Battle {
         lastLostT: -99,
         color: gs.color ?? '#ffffff',
         acts: gs.acts ?? 'auto',
+        setup: null,
       };
       this.groups.push(g);
       // spawn cells
@@ -377,7 +450,7 @@ export class Battle {
   /** Default defender start: core first, then rooms on the routes from the entries. */
   defaultDefRoom(gi: number): number {
     // concentrate (v1.4): the command room and the one room in front of it on the main entry route
-    const order = this.defenceRooms().slice(0, 2);
+    const order = this.defenceRooms().slice(0, DEF_ROOMS);
     return order[gi % order.length]!;
   }
   /** Rooms worth holding, best first: command room, then rooms on the shortest entry→core routes. */
@@ -450,13 +523,77 @@ export class Battle {
       stillT: 0,
       s: { ...AUTO },
       fx: -1,
+      hitBy: new Map(),
+      reactT: 0,
+      hidden: false,
+      why: '',
+      postT: 0,
     };
     this.units.push(u);
     return u;
   }
+  /** Placed cameras and the anti-warp device: units without weapons, so both sides can find and shoot them. */
+  private spawnObject(kind: 'camera' | 'device', side: Side, x: number, y: number, hp: number, hidden = false): Unit {
+    const lo: Loadout = { body: 'synth', armour: 'composite', R: { kind: 'both' }, L: { kind: 'both' }, rear: 'comms', stealth: false } as unknown as Loadout;
+    const u = this.makeUnit(side, -1, -1, lo, kind === 'camera' ? (hidden ? 'Hidden camera' : 'Camera') : 'Anti-warp device', autoPlan(lo), x, y);
+    u.kind = kind;
+    u.hp = u.maxHp = hp;
+    u.weapons = [];
+    u.hidden = hidden;
+    return u;
+  }
+  /** Restores what earlier waves left behind (D14). */
+  private applyCarry(c: Carry): void {
+    const M = this.map;
+    this.lifeSupportDown = c.lifeSupportDown;
+    c.doors.forEach((st, i) => {
+      const D = M.doors[i];
+      if (D) D.state = st as typeof D.state;
+    });
+    c.fixtures.forEach((f, i) => {
+      const F = M.fixtures[i];
+      if (!F) return;
+      if (f.toppled && !F.toppled) {
+        F.toppled = true;
+        F.cover = 2;
+        M.cover[F.cell] = 2;
+      }
+      if (f.destroyed && !F.destroyed) {
+        F.destroyed = true;
+        F.cover = 1;
+        M.cover[F.cell] = 1;
+        M.blocked[F.cell] = 0;
+      }
+    });
+    for (const r of c.discovered) {
+      this.discovered[r] = 1;
+      this.knownShape[r] = 1;
+      for (const n of M.rooms[r]?.nbrs ?? []) this.knownShape[n] = 1;
+    }
+    for (const [r, n] of c.patchUses) this.patchUses.set(r, n);
+  }
+  /** The state the next wave starts from (D14): dead stay dead, damage stays; healing only with life support. */
+  carryOut(between = 45): Carry {
+    const M = this.map;
+    const defs = this.units.filter((u) => u.side === 'def' && u.kind === 'soldier' && u.alive);
+    return {
+      wave: this.wave + 1,
+      timeLeft: Math.max(0, this.timeLeft - between),
+      lifeSupportDown: this.lifeSupportDown,
+      defHp: defs.map((u) => (this.lifeSupportDown ? u.hp : u.maxHp)),
+      // between waves the defenders relock forced doors; destroyed ones stay destroyed
+      doors: M.doors.map((d) => (d.state === 'destroyed' ? 'destroyed' : 'locked')),
+      fixtures: M.fixtures.map((f) => ({ destroyed: !!f.destroyed, toppled: !!f.toppled })),
+      deadTurrets: this.units.filter((u) => u.kind === 'turret' && !u.alive).map((u) => u.fx),
+      cameras: this.units.filter((u) => u.kind === 'camera' && u.alive && u.side === 'def').map((u) => ({ x: u.x, y: u.y, hidden: u.hidden })),
+      discovered: [...this.discovered].map((v, i) => (v ? i : -1)).filter((i) => i >= 0),
+      patchUses: [...this.patchUses],
+    };
+  }
   private spawnTurrets(): void {
+    const dead = new Set(this.setup.carry?.deadTurrets ?? []);
     for (const f of this.map.fixtures) {
-      if (f.k !== 'turret') continue;
+      if (f.k !== 'turret' || dead.has(f.idx)) continue;
       const lo: Loadout = { body: 'synth', armour: 'composite', R: { kind: 'form', k: 'rifle', dmg: 'kinetic' }, L: { kind: 'both' }, rear: 'comms', stealth: false };
       const u = this.makeUnit('def', -1, -1, lo, 'Turret', autoPlan(lo), f.x, f.y);
       u.kind = 'turret';
@@ -503,7 +640,7 @@ export class Battle {
     const here = this.groupRoom(g);
     const dest = g.order ? g.room : -1;
     if (dest < 0 || dest === here) return here;
-    const open = g.side === 'att';
+    const open = g.side === 'att' && M.keySide !== 'att';
     const dist = M.roomDist([dest], open);
     if (here < 0) {
       // outside: the entrance room on the way
@@ -544,7 +681,7 @@ export class Battle {
     if (!room) return [];
     return (Object.keys(ACTIONS) as ActionKey[]).filter((k) => {
       const A = ACTIONS[k];
-      if (!A.fns.includes(room.fn)) return false;
+      if (!A.fns.includes(room.fn) && !A.fns.includes('*')) return false;
       if (A.side !== 'both' && A.side !== g.side) return false;
       if (A.tool && !this.hasTool(g, A.tool)) return false;
       return this.actionPossible(k, r);
@@ -563,14 +700,36 @@ export class Battle {
       case 'seal':
         return this.power && room.doors.some((d) => ['locked', 'breached'].includes(this.map.doors[d]!.state));
       case 'relock':
-        return this.power && this.map.doors.some((d) => d.state === 'breached');
+        return this.power && this.map.keySide === 'def' && this.map.doors.some((d) => d.state === 'breached');
       case 'sabotage':
         return this.power;
       case 'restart':
         return !this.power;
       case 'hack':
         return this.power && this.hackT <= 0;
+      case 'camera':
+        return !this.units.some((c) => c.kind === 'camera' && c.alive && c.side === 'def' && this.roomOf(c) === r);
+      case 'reprogram':
+        return this.map.keySide === 'def';
+      case 'restore':
+        return this.map.keySide === 'att';
+      case 'wreck':
+        return !this.lifeSupportDown;
+      case 'antiwarp':
+        return !this.deviceAlive();
     }
+  }
+  /** An anti-warp device stands: the global timer is stopped (2026-12-06). */
+  deviceAlive(): boolean {
+    return this.units.some((u) => u.kind === 'device' && u.alive);
+  }
+  /** Channel time of a room action for this unit. */
+  actionTime(u: Unit, k: ActionKey): number {
+    const A = ACTIONS[k];
+    if (k === 'camera') return isEngineer(u.lo) ? A.time * 2 : A.time; // hidden cameras take twice as long
+    let t = A.time / (BODIES[u.lo.body].toolSpeed ?? 1);
+    if (k === 'reprogram' && toolOf(u.lo) === 'hacker') t *= 0.5;
+    return t;
   }
   event(text: string, side: Side | 'both'): void {
     this.events.push({ t: this.t, text, side });
@@ -605,6 +764,7 @@ export class Battle {
     g.holdT = 0;
     g.actor = -1;
     g.room = this.resolveRoom(g, o);
+    g.setup = o.kind === 'setup' ? { room: g.room, from: o.from ?? -1, doors: this.setupDoors(g.room, o.from ?? -1) } : null;
     for (const u of this.members(g)) {
       u.phase = 0;
       u.phaseT = 0;
@@ -621,6 +781,7 @@ export class Battle {
       case 'hold':
       case 'discover':
       case 'action':
+      case 'setup':
         return o.room ?? this.groupRoom(g);
       case 'patrol':
         return o.rooms?.[0] ?? this.groupRoom(g);
@@ -725,8 +886,9 @@ export class Battle {
       if (!this.canEnterRoom(g.side, r)) continue;
       for (const di of M.rooms[r]!.doors) {
         const D = M.doors[di]!;
-        // attackers pass only open doors (they breach when ordered, D105); defenders pass locked ones but not sealed ones
-        if (g.side === 'def' ? D.state === 'sealed' : !doorOpen(D.state)) continue;
+        // attackers pass only open doors (they breach when ordered, D105); defenders pass locked ones but not sealed ones;
+        // after Reprogram the locks answer to the attackers and defenders force doors as they go
+        if (g.side === 'def' || M.keySide === g.side ? D.state === 'sealed' : !doorOpen(D.state)) continue;
         const n = D.a === r ? D.b : D.a;
         if (n < 0 || out.has(n) || !this.canEnterRoom(g.side, n)) continue;
         out.add(n);
@@ -755,6 +917,7 @@ export class Battle {
     this.shots = this.shots.filter((s) => this.t - s.t < 0.35);
     if (this.hackT > 0) this.hackT -= dt;
     this.alarms = this.alarms.filter((a) => this.t - a.t < 4);
+    if (!this.deviceAlive()) this.timeLeft = Math.max(0, this.timeLeft - dt);
     this.captureTick(dt);
     this.hits = this.hits.filter((h) => this.t - h.t < 1);
     this.tickN++;
@@ -779,15 +942,16 @@ export class Battle {
     for (const u of this.units) {
       if (!u.alive || u.retreated || u.kind !== 'soldier') continue;
       const c = M.cellAt(u.x, u.y);
-      for (const D of M.doors) if (D.state === 'breached' || (D.state === 'locked' && u.side === 'def')) if (D.cellsA.includes(c) || D.cellsB.includes(c)) D.ajar = true;
+      for (const D of M.doors) if (D.state === 'breached' || (D.state === 'locked' && u.side === M.keySide)) if (D.cellsA.includes(c) || D.cellsB.includes(c)) D.ajar = true;
     }
     for (const side of ['att', 'def'] as Side[]) this.seen[side] = new Set();
     const live = this.units.filter((u) => u.alive && !u.retreated);
     for (const u of live) {
       u.vis = [];
+      if (u.kind === 'camera' || u.kind === 'device') continue;
       if (u.kind === 'turret' && (!this.power || u.stun > 0)) continue;
       for (const e of live) {
-        if (e.side === u.side) continue;
+        if (e.side === u.side || e.hidden) continue;
         const d = dist(u, e);
         if (d > this.sightOf(u, e)) continue;
         if (!M.los(u.x, u.y, e.x, e.y)) continue;
@@ -795,17 +959,35 @@ export class Battle {
         this.seen[u.side].add(e.id);
       }
     }
-    // cameras (security network; needs power): defenders, and attackers after Hack feed
+    // built-in cameras (security network; needs power): they feed whoever the HQ answers to (defenders, or
+    // attackers after Reprogram), and the other side too after Hack feed
+    const owner = M.keySide;
     if (this.power)
       for (const f of M.fixtures) {
         if (f.k !== 'camera' || f.destroyed) continue;
         for (const e of live) {
-          if (this.roomOf(e) !== f.room) continue;
+          if (this.roomOf(e) !== f.room || e.kind === 'camera') continue;
           if (e.lo.stealth && e.revealT <= 0) continue;
-          if (e.side === 'att') this.seen.def.add(e.id);
-          else if (this.hackT > 0) this.seen.att.add(e.id);
+          if (e.side !== owner) this.seen[owner].add(e.id);
+          else if (this.hackT > 0) this.seen[other(owner)].add(e.id);
         }
       }
+    // placed cameras (2026-12-06): battery powered, show every enemy in their room until destroyed
+    for (const c of live) {
+      if (c.kind !== 'camera') continue;
+      const r = this.roomOf(c);
+      for (const e of live) if (e.side !== c.side && e.kind === 'soldier' && this.roomOf(e) === r && !(e.lo.stealth && e.revealT <= 0)) this.seen[c.side].add(e.id);
+    }
+    // shared view (D107): a soldier knows what any ally in its room sees
+    for (const side of ['att', 'def'] as Side[]) this.roomVis[side] = new Map();
+    for (const u of live) {
+      if (u.kind !== 'soldier' || !u.vis.length) continue;
+      const r = this.roomOf(u);
+      if (r < 0) continue;
+      let set = this.roomVis[u.side].get(r);
+      if (!set) this.roomVis[u.side].set(r, (set = new Set()));
+      for (const id of u.vis) set.add(id);
+    }
     // discovery: entering a room reveals it (D49); its neighbours' shapes become known
     for (const u of live) {
       if (u.side !== 'att' || u.kind !== 'soldier') continue;
@@ -1030,7 +1212,7 @@ export class Battle {
         const actor = m.filter((u) => !u.channel && this.roomOf(u) === r && (!A.tool || toolOf(u.lo) === A.tool)).sort((p, q) => (BODIES[q.lo.body].toolSpeed ?? 1) - (BODIES[p.lo.body].toolSpeed ?? 1))[0];
         if (actor) {
           g.quick = k;
-          actor.channel = { kind: 'action', action: k, prog: 0, need: A.time / (BODIES[actor.lo.body].toolSpeed ?? 1) };
+          actor.channel = { kind: 'action', action: k, prog: 0, need: this.actionTime(actor, k) };
         }
       }
     }
@@ -1038,7 +1220,7 @@ export class Battle {
     // state
     const channelling = m.some((u) => u.channel && u.channel.kind !== 'heal');
     const blocked = m.some((u) => u.waitT > 2 && u.goal >= 0);
-    g.state = channelling ? 'channelling' : fighting ? 'fighting' : blocked ? 'blocked' : o.kind === 'hold' || o.kind === 'seize' || o.kind === 'defend' || o.kind === 'stop' ? 'holding' : 'moving';
+    g.state = channelling ? 'channelling' : fighting ? 'fighting' : blocked ? 'blocked' : o.kind === 'hold' || o.kind === 'seize' || o.kind === 'defend' || o.kind === 'stop' || (o.kind === 'setup' && this.groupRoom(g) === g.room) ? 'holding' : 'moving';
     if (g.state !== 'blocked' && (g.reason.startsWith('sealed') || g.reason.startsWith('breaching'))) g.reason = '';
   }
   /** Which room action, if any, the group in room r should do on its own right now (D93). */
@@ -1047,6 +1229,7 @@ export class Battle {
     const enemiesHere = [...this.seen[g.side]].some((id) => this.roomOf(this.units[id]!) === r);
     const threat = fighting || this.seen[g.side].size > 0;
     for (const k of this.actionsFor(g, r)) {
+      if (ACTIONS[k].manual) continue;
       switch (k) {
         case 'flip':
         case 'topple':
@@ -1058,8 +1241,11 @@ export class Battle {
         case 'seal':
           if (threat && room.fn === 'vestibule') return k;
           break;
-        case 'relock':
         case 'sabotage':
+          // a blackout would switch off defences the attackers have reprogrammed
+          if (!enemiesHere && this.map.keySide !== 'att') return k;
+          break;
+        case 'relock':
         case 'restart':
         case 'hack':
           if (!enemiesHere) return k;
@@ -1081,12 +1267,14 @@ export class Battle {
     }
     g.reason = '';
     const actorOk = (u: Unit) => this.roomOf(u) === g.room && (!A.tool || toolOf(u.lo) === A.tool);
+    // who does it: engineers place cameras (hidden ones), hackers reprogram fastest, otherwise the quickest hands
+    const pref = (u: Unit) => (k === 'camera' && isEngineer(u.lo) ? 10 : 0) + (k === 'reprogram' && toolOf(u.lo) === 'hacker' ? 10 : 0) + (BODIES[u.lo.body].toolSpeed ?? 1);
     let actor = this.units[g.actor];
     if (!actor || !actor.alive || !actorOk(actor)) {
-      actor = m.filter(actorOk).sort((a, b) => (BODIES[b.lo.body].toolSpeed ?? 1) - (BODIES[a.lo.body].toolSpeed ?? 1))[0];
+      actor = m.filter(actorOk).sort((a, b) => pref(b) - pref(a))[0];
       g.actor = actor ? actor.id : -1;
     }
-    if (actor && !actor.channel) actor.channel = { kind: 'action', action: k, prog: 0, need: A.time / (BODIES[actor.lo.body].toolSpeed ?? 1) };
+    if (actor && !actor.channel) actor.channel = { kind: 'action', action: k, prog: 0, need: this.actionTime(actor, k) };
   }
   private finishAction(u: Unit, k: ActionKey): void {
     const M = this.map;
@@ -1140,6 +1328,41 @@ export class Battle {
       case 'hack':
         this.hackT = 60;
         this.event(`${who}: hacked the camera feed (60 s)`, 'att');
+        break;
+      case 'camera': {
+        const hidden = isEngineer(u.lo);
+        this.spawnObject('camera', 'def', u.x, u.y, 25, hidden);
+        this.event(`${who}: ${hidden ? 'hidden camera' : 'camera'} set up in ${room.name}`, 'def');
+        break;
+      }
+      case 'reprogram':
+        M.keySide = 'att';
+        for (const t of this.units)
+          if (t.kind === 'turret') {
+            t.alive = true;
+            t.hp = t.maxHp;
+            t.stun = 0;
+            t.side = 'att';
+            t.target = -1;
+          }
+        this.event('Attackers reprogrammed the defences: turrets repaired and firing at defenders, cameras feed the attackers, locks answer to the attackers', 'both');
+        break;
+      case 'restore':
+        M.keySide = 'def';
+        for (const t of this.units)
+          if (t.kind === 'turret') {
+            t.side = 'def';
+            t.target = -1;
+          }
+        this.event('Security restored: turrets, cameras and locks answer to the defenders again', 'both');
+        break;
+      case 'wreck':
+        this.lifeSupportDown = true;
+        this.event('Life support wrecked: wounded defenders can no longer recover between attacks', 'both');
+        break;
+      case 'antiwarp':
+        this.spawnObject('device', 'att', u.x, u.y, 200);
+        this.event('Anti-warp device installed in the generator room: the global timer has stopped', 'both');
         break;
     }
   }
@@ -1207,6 +1430,7 @@ export class Battle {
       this.damage(u, u.burnDps * dt, 'plasma', null, true);
       if (!u.alive) return;
     }
+    if (u.kind === 'camera' || u.kind === 'device') return;
     u.stun = Math.max(0, u.stun - dt);
     u.slow = Math.max(0, u.slow - dt);
     u.revealT = Math.max(0, u.revealT - dt);
@@ -1247,6 +1471,7 @@ export class Battle {
     }
     this.move(u, dt);
     u.stillT = u.moving ? 0 : u.stillT + dt;
+    u.postT = this.atPost(u) ? u.postT + dt : 0;
     this.fire(u, dt);
   }
 
@@ -1254,9 +1479,12 @@ export class Battle {
     const s = this.settings(u);
     u.s = s;
     const g = this.groups[u.group]!;
+    for (const [id, t] of u.hitBy) if (this.t - t > 4) u.hitBy.delete(id);
+    const known = this.knownEnemies(u);
+    const hitRecently = [...u.hitBy.values()].some((t) => this.t - t < 2);
     // fall back when hurt (spec/04 §4.2 E): stay inside the order's area
     const fb = this.fallbackPct(u, s);
-    u.fallingBack = u.vis.length > 0 && fb > 0 && u.hp / u.maxHp < fb / 100 && g.order?.kind !== 'retreat';
+    u.fallingBack = (known.length > 0 || hitRecently) && fb > 0 && u.hp / u.maxHp < fb / 100 && g.order?.kind !== 'retreat';
     this.pickTarget(u, s);
     this.pickWeapon(u, s);
     // healing (medkit / repair tool)
@@ -1268,72 +1496,144 @@ export class Battle {
       if (hurt.length && (s.tool === 'tool' || u.vis.length === 0 || urgent)) {
         const a = hurt.sort((p, q) => p.hp / p.maxHp - q.hp / q.maxHp)[0]!;
         u.channel = { kind: 'heal', target: a.id, prog: 0, need: 1e9 };
+        u.why = 'Heal ally';
         return;
       }
     }
+    if (u.channel) {
+      u.why = u.channel.kind === 'breach' ? 'Breach door' : u.channel.kind === 'heal' ? 'Heal ally' : 'Working: ' + ACTIONS[u.channel.action!].n;
+      return;
+    }
     if (g.order?.kind === 'breach' && g.actor === u.id && !u.vis.length) {
+      u.why = 'Breach door';
       this.breachTick(u, g);
       return;
     }
     u.posT -= 0.3;
+    // re-think the position sooner when something new happens (hit, or a first enemy in sight)
+    if (hitRecently && u.posT > 0.4 && this.t - Math.max(...u.hitBy.values()) < 0.35) u.posT = 0.2;
     if (u.posT <= 0 || u.goal < 0) {
       u.posT = 1.0 + this.rng() * 0.3;
-      this.chooseGoal(u, s, g);
+      this.chooseGoal(u, s, g, known);
     }
   }
 
+  /** Enemies the unit knows where they are: its own sight plus what any ally in its room sees (D107). */
+  knownEnemies(u: Unit): Unit[] {
+    const ids = new Set(u.vis);
+    const r = this.roomOf(u);
+    if (r >= 0) for (const id of this.roomVis[u.side].get(r) ?? []) ids.add(id);
+    return [...ids].map((i) => this.units[i]!).filter((e) => e && e.alive && !e.retreated);
+  }
+  /** Threats to a unit: enemies its side knows of nearby, plus anything that hit it lately even unseen (AI v2). */
+  private threatsTo(u: Unit): Unit[] {
+    const out = new Map<number, Unit>();
+    for (const id of this.seen[u.side]) {
+      const e = this.units[id]!;
+      if (e.alive && !e.retreated && e.weapons.length && dist(u, e) < 24) out.set(id, e);
+    }
+    for (const [id, t] of u.hitBy) {
+      const e = this.units[id];
+      if (e && e.alive && !e.retreated && this.t - t < 3) out.set(id, e);
+    }
+    return [...out.values()].sort((a, b) => dist(u, a) - dist(u, b)).slice(0, 10);
+  }
+  /** Expected damage per second `src` deals to `tgt` from distance d, before cover (best weapon). */
+  dpsOn(src: Unit, tgt: Unit, d: number): number {
+    if (src.kind === 'turret') {
+      const F = TURRET_FORM;
+      if (d > F.max) return 0;
+      const acc = d > F.opt ? F.acc * (1 - 0.65 * ((d - F.opt) / Math.max(1, F.max - F.opt))) : F.acc;
+      return F.dmg * F.rate * acc * DMG_INFO.kinetic.raw * (tgt.kind === 'soldier' ? thru(tgt.lo.armour, 'kinetic') : 1);
+    }
+    if (src.kind !== 'soldier') return 0;
+    let best = 0;
+    for (const w of src.weapons) best = Math.max(best, formDps(w.k, w.dmg, tgt.kind === 'soldier' ? tgt.lo.armour : null, d));
+    return best;
+  }
+  /** Whether a shot from (x0,y0) can reach (x1,y1): line of sight, or a lobbed weapon in range. */
+  private canHit(src: Unit, x0: number, y0: number, x1: number, y1: number): boolean {
+    if (src.kind === 'soldier' && src.weapons.some((w) => (FORMS[w.k] as Form).lob) && Math.hypot(x1 - x0, y1 - y0) <= Math.max(...src.weapons.map((w) => FORMS[w.k].max))) return true;
+    return this.map.los(x0, y0, x1, y1);
+  }
+  /** Damage left after the target's cover against a shooter at (x0, y0). */
+  private coverMul(x0: number, y0: number, x1: number, y1: number, lob: boolean): number {
+    const c = this.map.coverAgainst(x0, y0, x1, y1);
+    if (lob) return c === 2 ? LOB_COVER.hard : c === 1 ? LOB_COVER.soft : 1;
+    return c === 2 ? COVER.hard : c === 1 ? 0.75 : 1;
+  }
+
+  /**
+   * Target choice (AI v2): only targets the soldier sees. Damage it can deal, how much the target hurts it,
+   * shooting back at whoever hit it, turrets as normal targets (D108), group focus, plan priorities.
+   */
   private pickTarget(u: Unit, s: Settings): void {
-    const cands = u.vis.map((i) => this.units[i]!).filter((e) => e.alive && !e.retreated);
+    // D107: anything the soldier or an ally in its room sees, if it can be hit from here
+    const cands = (u.kind === 'soldier' ? this.knownEnemies(u) : u.vis.map((i) => this.units[i]!)).filter((e) => e.alive && !e.retreated && !e.hidden && (u.vis.includes(e.id) || this.canHit(u, u.x, u.y, e.x, e.y)));
     if (!cands.length) {
       u.target = -1;
       return;
     }
-    const maxR = Math.max(...u.weapons.map((w) => (u.kind === 'turret' ? TURRET_FORM.max : FORMS[w.k].max)), 1);
     const g = this.groups[u.group];
     const w = u.weapons[u.wi];
     const mode = s.target === 'auto' ? (w && ((FORMS[w.k] as Form).splash || (FORMS[w.k] as Form).cone) ? 'clusters' : 'auto') : s.target;
+    const sr = this.splashOf(u);
+    const mine = cands.map((e) => this.dpsOn(u, e, dist(u, e)));
+    const theirs = cands.map((e) => this.dpsOn(e, u, dist(u, e)));
+    const maxMine = Math.max(1e-6, ...mine);
+    const maxTheirs = Math.max(1e-6, ...theirs);
     let best = -1;
     let bs = -Infinity;
-    const sr = this.splashOf(u);
-    for (const e of cands) {
+    cands.forEach((e, k) => {
       const d = dist(u, e);
-      let sc = -d * 0.08 - (d > maxR ? 5 : 0);
-      // splash weapons skip targets standing next to a friend (or next to the shooter)
+      let sc = (mine[k]! / maxMine) * 3 + (theirs[k]! / maxTheirs) * 1.5 - d * 0.03;
+      if (mine[k] === 0) sc -= 6; // out of range for every weapon
+      const hit = u.hitBy.get(e.id);
+      if (hit !== undefined && this.t - hit < 3) sc += 2.5; // shoot back
+      if (e.target >= 0 && this.units[e.target]?.group === u.group && u.group >= 0) sc += 0.6; // it is shooting at my group
+      if (e.kind === 'camera') sc -= 2.5; // cameras only when nothing shoots back
+      if (e.kind === 'device') sc += 1.5; // the anti-warp device stops the clock: take it down
+      if (e.kind === 'turret' && w?.dmg === 'ion') sc += 0.8; // ion shuts turrets down
       if (sr > 0.3 && this.units.some((a) => a.alive && a.side === u.side && !a.retreated && Math.hypot(a.x - e.x, a.y - e.y) <= sr + 0.3)) sc -= 6;
-      if (e.kind === 'turret') sc -= 0.8;
-      const myType = w?.dmg ?? 'kinetic';
-      const match = e.kind === 'soldier' ? thru(e.lo.armour, myType) : 1;
-      const theirDps = Math.max(0, ...e.weapons.map((x) => formDps(x.k, x.dmg, u.kind === 'soldier' ? u.lo.armour : null, d)));
       switch (mode) {
         case 'nearest':
-          sc -= d * 0.4;
+          sc -= d * 0.3;
           break;
         case 'dangerous':
-          sc += theirDps * 0.12;
+          sc += (theirs[k]! / maxTheirs) * 2;
           break;
         case 'weakest':
-          sc += (1 - e.hp / e.maxHp) * 3;
+          sc += (1 - e.hp / e.maxHp) * 2.5;
           break;
         case 'matchup':
-          sc += match * 3;
+          sc += (e.kind === 'soldier' ? thru(e.lo.armour, w?.dmg ?? 'kinetic') : 1) * 2.5;
           break;
         case 'clusters':
           sc += this.units.filter((o) => o.alive && o.side === e.side && o !== e && dist(o, e) <= 1.6).length * 1.2;
           break;
         case 'support':
-          sc += ['medic', 'engineer', 'scout'].includes(roleOf(e.lo)) ? 3 : 0;
+          sc += e.kind === 'soldier' && ['medic', 'engineer', 'scout'].includes(roleOf(e.lo)) ? 2.5 : 0;
           break;
         case 'heavies':
-          sc += e.lo.body === 'heavy' || e.lo.L.kind === 'both' ? 3 : 0;
+          sc += e.kind === 'soldier' && (e.lo.body === 'heavy' || e.lo.L.kind === 'both') ? 2.5 : 0;
           break;
         default:
-          sc += theirDps * 0.08 + match * 1.5 + (1 - e.hp / e.maxHp) * 0.8;
+          sc += (1 - e.hp / e.maxHp) * 0.8;
       }
-      if (s.focus === 'group' && g && e.id === g.focus) sc += 1.2;
-      if (e.id === u.target) sc += 0.8;
+      if (s.focus === 'group' && g && e.id === g.focus) sc += 0.8;
+      if (e.id === u.target) sc += 0.5;
       if (sc > bs) [best, bs] = [e.id, sc];
+    });
+    if (best !== u.target) {
+      u.aimT = 0;
+      u.reactT = 0;
+      // set up (2026-12-06): pre-aimed at the watched door, slow to turn on anything from elsewhere
+      const tg = this.units[best];
+      if (tg && this.prepared(u)) {
+        if (this.fromFront(u, tg)) u.aimT = 99;
+        else u.reactT = 1;
+      }
     }
-    if (best !== u.target) u.aimT = 0;
     u.target = best;
   }
 
@@ -1380,6 +1680,7 @@ export class Battle {
       case 'fallback':
       case 'patrol':
       case 'action':
+      case 'setup':
         return here === g.room ? new Set([g.room]) : new Set([here, g.room]);
       default: {
         const set = new Set([here]);
@@ -1387,63 +1688,6 @@ export class Battle {
         if (s.pursuit === 'order' && g.room >= 0) for (const n of this.map.rooms[g.room]!.nbrs) set.add(n);
         return set;
       }
-    }
-  }
-
-  /** Picks a goal cell: a fighting position when enemies are in sight, else the group's slot (spec/04 §4.8). */
-  private chooseGoal(u: Unit, s: Settings, g: Group): void {
-    const M = this.map;
-    const o = g.order;
-    if (o?.kind === 'retreat') {
-      const e = M.rooms[g.room];
-      const exit = e?.gateOut.slice().sort((a, b) => dist(u, { x: M.cx(a), y: M.cy(a) }) - dist(u, { x: M.cx(b), y: M.cy(b) }))[0];
-      if (exit !== undefined) this.setGoal(u, exit);
-      return;
-    }
-    const enemies = u.vis.map((i) => this.units[i]!).filter((e) => e.alive);
-    // enemies in the same room are heard even when pillars or shelves hide them: go and find them
-    if (!enemies.length) {
-      const here = this.roomOf(u);
-      const heard = here >= 0 ? this.units.filter((e) => e.alive && !e.retreated && e.side !== u.side && e.kind === 'soldier' && this.roomOf(e) === here) : [];
-      if (heard.length) {
-        // close in until they show up (stealth fields only hide beyond 3 cells)
-        const near = heard.sort((p, q) => dist(u, p) - dist(u, q))[0]!;
-        const cell = this.cellToward(u, near, 2.5);
-        if (cell >= 0) {
-          this.setGoal(u, cell);
-          return;
-        }
-      }
-    }
-    const engaged = enemies.length > 0 && !(o?.kind === 'move' && s.pursuit === 'room' && this.roomOf(u) !== g.room && enemies.every((e) => this.roomOf(e) !== this.roomOf(u)));
-    if (engaged || u.fallingBack) {
-      const cell = this.combatCell(u, s, g, enemies);
-      if (cell >= 0) {
-        this.setGoal(u, cell);
-        return;
-      }
-    }
-    // attack: close on the target group
-    if (o && (o.kind === 'attack' || o.kind === 'shadow') && g.room < 0) {
-      const tg = this.groups[o.group!];
-      const near = tg
-        ? this.members(tg)
-            .filter((e) => this.seen[g.side].has(e.id))
-            .sort((a, b) => dist(u, a) - dist(u, b))[0]
-        : undefined;
-      if (near) {
-        const [lo, hi] = this.band(u, s);
-        const want = o.kind === 'shadow' ? BODIES[u.lo.body].sight - 2 : Math.max(lo, Math.min(hi, (lo + hi) / 2));
-        const cell = this.cellToward(u, near, want);
-        if (cell >= 0) this.setGoal(u, cell);
-        return;
-      }
-    }
-    // order slot (only under an order: idle attackers wait outside)
-    if (o && g.room >= 0) {
-      if (g.slotRoom !== g.room || !g.slots.has(u.id)) this.assignSlots(g);
-      const slot = g.slots.get(u.id);
-      if (slot !== undefined) this.setGoal(u, slot);
     }
   }
 
@@ -1458,23 +1702,123 @@ export class Battle {
     return path[Math.max(0, path.length - 2)]!;
   }
 
-  private combatCell(u: Unit, s: Settings, g: Group, enemies: Unit[]): number {
+  /** Picks a goal cell: a fighting position when enemies are known, else the group's slot (spec/04 §4.8, AI v2). */
+  private chooseGoal(u: Unit, s: Settings, g: Group, known: Unit[]): void {
+    const M = this.map;
+    const o = g.order;
+    if (o?.kind === 'retreat') {
+      u.why = 'Retreat';
+      const e = M.rooms[g.room];
+      const exit = e?.gateOut.slice().sort((a, b) => dist(u, { x: M.cx(a), y: M.cy(a) }) - dist(u, { x: M.cx(b), y: M.cy(b) }))[0];
+      if (exit !== undefined) this.setGoal(u, exit);
+      return;
+    }
+    const here = this.roomOf(u);
+    const hitRecently = [...u.hitBy.values()].some((t) => this.t - t < 3);
+    // enemies in the same room are heard even when pillars or shelves hide them: go and find them
+    if (!known.length && !hitRecently) {
+      const heard = here >= 0 ? this.units.filter((e) => e.alive && !e.retreated && e.side !== u.side && e.kind === 'soldier' && this.roomOf(e) === here) : [];
+      if (heard.length) {
+        // close in until they show up (stealth fields only hide beyond 3 cells)
+        const near = heard.sort((p, q) => dist(u, p) - dist(u, q))[0]!;
+        const cell = this.cellToward(u, near, 2.5);
+        if (cell >= 0) {
+          u.why = 'Search: heard enemies in this room';
+          this.setGoal(u, cell);
+          return;
+        }
+      }
+    }
+    // moving on: enemies seen in other rooms don't stop the group, unless they are shooting at it
+    const passing = o?.kind === 'move' && s.pursuit === 'room' && here !== g.room && !hitRecently && known.every((e) => this.roomOf(e) !== here);
+    if ((known.length || hitRecently || u.fallingBack) && !passing) {
+      if (this.fightPosition(u, s, g, known)) return;
+    }
+    // attack: close on the target group
+    if (o && (o.kind === 'attack' || o.kind === 'shadow') && g.room < 0) {
+      const tg = this.groups[o.group!];
+      const near = tg
+        ? this.members(tg)
+            .filter((e) => this.seen[g.side].has(e.id))
+            .sort((a, b) => dist(u, a) - dist(u, b))[0]
+        : undefined;
+      if (near) {
+        const [lo, hi] = this.band(u, s);
+        const want = o.kind === 'shadow' ? BODIES[u.lo.body].sight - 2 : Math.max(lo, Math.min(hi, (lo + hi) / 2));
+        const cell = this.cellToward(u, near, want);
+        u.why = o.kind === 'shadow' ? 'Shadow the target' : 'Hunt the target group';
+        if (cell >= 0) this.setGoal(u, cell);
+        return;
+      }
+    }
+    // order slot (only under an order: idle attackers wait outside)
+    if (o && g.room >= 0) {
+      if (g.slotRoom !== g.room || !g.slots.has(u.id)) this.assignSlots(g);
+      const slot = g.slots.get(u.id);
+      if (slot !== undefined) this.setGoal(u, slot);
+      const fromName = g.setup ? (g.setup.from < 0 ? 'the entrance' : this.roomLabel(g.side, g.setup.from)) : '';
+      u.why = g.setup ? (this.prepared(u) ? `Set up against ${fromName}` : `Taking position against ${fromName}`) : here === g.room ? (o.kind === 'move' || o.kind === 'hold' ? 'Hold' : ORDER_NAME[o.kind]) : 'Move: ' + ORDER_NAME[o.kind];
+    } else u.why = 'Waiting for orders';
+  }
+  /** Room name as this side knows it. */
+  roomLabel(side: Side, r: number): string {
+    if (r < 0) return 'outside';
+    return side === 'def' || this.discovered[r] ? this.map.rooms[r]!.name : 'unknown room';
+  }
+
+  /**
+   * Fighting position (AI v2): every nearby cell is scored by the damage the soldier can deal from it against the
+   * damage it would take there (known enemies, turrets, and unseen shooters that hit it lately), weighted by the
+   * plan (cover importance, distance, place in the group). Sets the goal and the overlay reason; false if no cell fits.
+   */
+  private fightPosition(u: Unit, s: Settings, g: Group, known: Unit[]): boolean {
     const M = this.map;
     const allowed = this.allowedRooms(u, g, s);
-    const tg = this.units[u.target] ?? enemies[0];
-    const near = enemies.sort((a, b) => dist(u, a) - dist(u, b)).slice(0, 3);
+    const threats = this.threatsTo(u);
+    const targets = known.filter((e) => e.kind !== 'camera' || !e.hidden);
+    const tg = this.units[u.target] ?? targets.sort((a, b) => dist(u, a) - dist(u, b))[0];
     const [lo0, hi] = this.band(u, s);
     const lo = s.closer === 'close' ? 0 : lo0;
-    const coverW = { ignore: 0, handy: 0.8, prefer: 1.6, must: 3, auto: 1.2 }[s.cover];
-    const cx = Math.floor(u.x);
-    const cy = Math.floor(u.y);
-    const R = 5;
+    const wTake = u.fallingBack ? 2.2 : ({ ignore: 0.3, handy: 0.7, prefer: 1.0, must: 1.6, auto: 1.0 } as const)[s.cover];
+    const wDeal = u.fallingBack ? 0.25 : 1;
+    const lob = u.weapons.some((w) => (FORMS[w.k] as Form).lob);
+    // reference: what this soldier deals to an unarmoured target at its best range
+    const w0 = u.weapons[u.wi] ?? u.weapons[0];
+    const ref = w0 ? Math.max(1, formDps(w0.k, w0.dmg, null)) : 5;
+    // set-up soldiers keep their post: they only shift within 2 cells of it (2026-12-06)
+    const slot = g.setup ? g.slots.get(u.id) : undefined;
+    const anchored = slot !== undefined && this.roomOf(u) === g.setup!.room && !u.fallingBack;
+    const R = anchored ? 2 : 6;
+    const ax = anchored ? M.cx(slot) : u.x;
+    const ay = anchored ? M.cy(slot) : u.y;
     const mates = this.members(g).filter((a) => a !== u);
     const centre = this.groupCentre(g);
-    const curD = tg ? dist(u, tg) : 0;
     const splashR = this.splashOf(u);
+    const evalCell = (px: number, py: number) => {
+      let deal = 0;
+      for (const e of targets) {
+        const d = Math.hypot(px - e.x, py - e.y);
+        if (!this.canHit(u, px, py, e.x, e.y)) continue;
+        deal = Math.max(deal, this.dpsOn(u, e, d) * this.coverMul(px, py, e.x, e.y, lob));
+      }
+      let take = 0;
+      let worst = 0;
+      let worstId = -1;
+      for (const t of threats) {
+        const d = Math.hypot(px - t.x, py - t.y);
+        if (!this.canHit(t, t.x, t.y, px, py)) continue;
+        const tLob = t.kind === 'soldier' && t.weapons.some((w) => (FORMS[w.k] as Form).lob);
+        const v = this.dpsOn(t, u, d) * this.coverMul(t.x, t.y, px, py, tLob);
+        take += v;
+        if (v > worst) [worst, worstId] = [v, t.id];
+      }
+      return { deal, take, worstId };
+    };
     let best = -1;
     let bs = -Infinity;
+    let bStats = { deal: 0, take: 0, worstId: -1 };
+    const cx = Math.floor(ax);
+    const cy = Math.floor(ay);
     for (let y = cy - R; y <= cy + R; y++)
       for (let x = cx - R; x <= cx + R; x++) {
         if (x < 0 || y < 0 || x >= M.W || y >= M.H) continue;
@@ -1487,46 +1831,143 @@ export class Battle {
         const px = x + 0.5;
         const py = y + 0.5;
         const travel = Math.hypot(px - u.x, py - u.y);
-        let sc = -travel * 0.18;
-        if (tg) {
+        if (travel > 7.5) continue;
+        const st = evalCell(px, py);
+        let sc = (4 * (wDeal * st.deal - wTake * st.take)) / ref - travel * 0.15;
+        if (tg && !u.fallingBack) {
           const d = Math.hypot(px - tg.x, py - tg.y);
           if (splashR > 0.3 && d < splashR + 1.5) sc -= (splashR + 1.5 - d) * 2;
-          if (u.fallingBack) sc += d * 0.5;
-          else {
-            if (d < lo) sc -= (lo - d) * (s.closer === 'back' ? 1.2 : s.closer === 'hold' ? 0.3 : 0.6);
-            if (d > hi) sc -= (d - hi) * (s.farther === 'wait' ? 0.2 : 0.9);
-            if (s.farther === 'wait' && d < curD - 0.5 && curD > hi) sc -= 1.5;
-          }
-          const see = M.los(px, py, tg.x, tg.y);
-          if (see && !u.fallingBack) sc += 2.5;
-        }
-        for (const e of near) {
-          if (!M.los(px, py, e.x, e.y)) {
-            if (u.fallingBack) sc += 1.5;
-            continue;
-          }
-          const c = M.coverAgainst(e.x, e.y, px, py);
-          sc -= (c === 2 ? 0.25 : c === 1 ? 0.6 : 1) * (0.6 + coverW * 0.4);
-          sc += c * coverW * 0.5;
+          if (d < lo) sc -= (lo - d) * (s.closer === 'back' ? 0.6 : s.closer === 'hold' ? 0.15 : 0.3);
+          if (d > hi) sc -= (d - hi) * (s.farther === 'wait' ? 0.05 : 0.2);
+          const fwd = Math.hypot(centre.x - tg.x, centre.y - tg.y) - d;
+          sc += s.place === 'front' ? fwd * 0.1 : s.place === 'rear' ? -fwd * 0.1 : 0;
         }
         // cohesion and spacing
         const dc = Math.hypot(px - centre.x, py - centre.y);
-        if (dc > 7) sc -= (dc - 7) * 0.3;
-        if (tg) {
-          const fwd = Math.hypot(centre.x - tg.x, centre.y - tg.y) - Math.hypot(px - tg.x, py - tg.y);
-          sc += s.place === 'front' ? fwd * 0.15 : s.place === 'rear' ? -fwd * 0.15 : 0;
-        }
+        if (dc > 8) sc -= (dc - 8) * 0.25;
         const sp = s.spacing === 'spread' ? 2.2 : s.spacing === 'tight' ? 0.9 : 1.4;
         for (const a of mates) {
-          const da = Math.hypot(px - M.cx(a.goal >= 0 ? a.goal : M.cellAt(a.x, a.y)), py - M.cy(a.goal >= 0 ? a.goal : M.cellAt(a.x, a.y)));
+          const gc = a.goal >= 0 ? a.goal : M.cellAt(a.x, a.y);
+          const da = Math.hypot(px - M.cx(gc), py - M.cy(gc));
           if (da < sp) sc -= (sp - da) * 1.5;
         }
         if (M.cover[i] === 1) sc -= 0.2;
-        if (sc > bs) [best, bs] = [i, sc];
+        if (sc > bs) [best, bs, bStats] = [i, sc, st];
       }
-    return best;
+    if (best < 0) return false;
+    const here = M.cellAt(u.x, u.y);
+    const hereStats = evalCell(u.x, u.y);
+    const worst = this.units[bStats.worstId];
+    const src = worst ? (worst.kind === 'turret' ? 'turret' : worst.kind === 'soldier' ? worst.name.split(' ')[0] : worst.name) + ` ${bStats.take.toFixed(0)}/s` : '';
+    // nothing to shoot from anywhere near: close in when the order and plan allow it
+    if (bStats.deal <= 0 && targets.length && !u.fallingBack && !anchored) {
+      // inside the soldier's own room the fight is always within the order's area: go and join it
+      const sameRoom = targets.some((e) => this.roomOf(e) === this.roomOf(u) && this.roomOf(u) >= 0);
+      const offensive = sameRoom || ['attack', 'clear', 'push', 'seize', 'discover', 'move'].includes(g.order?.kind ?? '') || s.farther !== 'wait';
+      if (offensive) {
+        const near = targets.slice().sort((a, b) => dist(u, a) - dist(u, b))[0]!;
+        const cell = this.cellToward(u, near, Math.max(1, hi * 0.8));
+        if (cell >= 0) {
+          u.why = 'Close in: out of range';
+          this.setGoal(u, cell);
+          return true;
+        }
+      }
+    }
+    u.why = u.fallingBack
+      ? `Fall back (${Math.round((u.hp / u.maxHp) * 100)}%)`
+      : bStats.deal <= 0
+        ? 'Take cover' + (src ? ': ' + src : '')
+        : best === here
+          ? 'Engage' + (bStats.take > 0 ? ' · taking ' + bStats.take.toFixed(0) + '/s' : '')
+          : hereStats.deal <= 0
+            ? 'Find a line of sight'
+            : bStats.take < hereStats.take * 0.7
+              ? 'Move to cover' + (src ? ': ' + src : '')
+              : 'Reposition';
+    if (anchored && this.prepared(u)) u.why = 'Set up · ' + u.why;
+    this.setGoal(u, best);
+    return true;
   }
 
+  /** Doors between a room and the neighbour it is set up against (-1 = the room's entrance gate). */
+  setupDoors(room: number, from: number): number[] {
+    const R = this.map.rooms[room];
+    if (!R) return [];
+    if (from < 0) return R.gate >= 0 ? [R.gate] : [];
+    return R.doors.filter((di) => {
+      const D = this.map.doors[di]!;
+      return (D.a === room && D.b === from) || (D.b === room && D.a === from);
+    });
+  }
+  private doorMid(di: number): { x: number; y: number } {
+    const D = this.map.doors[di]!;
+    return { x: (D.p0[0] + D.p1[0]) / 2, y: (D.p0[1] + D.p1[1]) / 2 };
+  }
+  /** A set-up soldier that has been at its post (within 2.5 cells) for 2 s: pre-aimed at the watched doors (2026-12-06). */
+  prepared(u: Unit): boolean {
+    return u.postT >= 2 && this.groups[u.group]?.order?.kind === 'setup';
+  }
+  private atPost(u: Unit): boolean {
+    const g = this.groups[u.group];
+    if (!g?.setup || g.order?.kind !== 'setup' || u.kind !== 'soldier') return false;
+    const slot = g.slots.get(u.id);
+    return slot !== undefined && Math.hypot(this.map.cx(slot) - u.x, this.map.cy(slot) - u.y) <= 2.5;
+  }
+  /** Whether an enemy comes from the direction this soldier's group is set up against. */
+  fromFront(u: Unit, e: Unit): boolean {
+    const st = this.groups[u.group]?.setup;
+    if (!st) return false;
+    if (st.from >= 0 && this.roomOf(e) === st.from) return true;
+    if (st.from < 0 && this.roomOf(e) === -1) return true;
+    const ae = Math.atan2(e.y - u.y, e.x - u.x);
+    return st.doors.some((di) => {
+      const m = this.doorMid(di);
+      return Math.abs(angDiff(ae, Math.atan2(m.y - u.y, m.x - u.x))) < 0.7;
+    });
+  }
+  /** Set-up posts: in the room, seeing the watched doors from a few cells away, in cover against them, spread out. */
+  private assignSetupSlots(g: Group): void {
+    const M = this.map;
+    const st = g.setup!;
+    const mids = st.doors.map((d) => this.doorMid(d));
+    const free = M.freeCells(g.room);
+    const taken = new Set<number>();
+    for (const og of this.groups) if (og !== g && og.side === g.side && og.slotRoom === g.room) for (const v of og.slots.values()) taken.add(v);
+    const m = this.members(g).sort((a, b) => this.band(a, this.settings(a))[1] - this.band(b, this.settings(b))[1]);
+    for (const u of m) {
+      const [, hi] = this.band(u, this.settings(u));
+      const want = Math.max(2.5, Math.min(8, hi * 0.7));
+      let best = -1;
+      let bs = -Infinity;
+      for (const i of free) {
+        if (taken.has(i)) continue;
+        const px = M.cx(i);
+        const py = M.cy(i);
+        let sc = 0;
+        let seen = 0;
+        for (const p of mids) {
+          const d = Math.hypot(px - p.x, py - p.y);
+          // step back from the door a little so the shot line crosses the doorway, not the frame
+          const ox = p.x + (px - p.x) * 0.15;
+          const oy = p.y + (py - p.y) * 0.15;
+          if (!M.los(px, py, ox, oy)) continue;
+          seen++;
+          sc += -Math.abs(d - want) * 0.5 - (d < 2 ? 3 : 0);
+          const c = M.coverAgainst(ox, oy, px, py);
+          sc += c === 2 ? 1.6 : c === 1 ? 0.6 : 0;
+        }
+        if (!seen) continue;
+        for (const t of taken) if (Math.hypot(M.cx(t) - px, M.cy(t) - py) < 1.5) sc -= 1.2;
+        if (sc > bs) [best, bs] = [i, sc];
+      }
+      if (best < 0) best = free.find((i) => !taken.has(i)) ?? -1;
+      if (best >= 0) {
+        taken.add(best);
+        g.slots.set(u.id, best);
+      }
+    }
+  }
   /** Spreads the group over the target room: front units deep in, rear units near the entrance (D78). */
   private assignSlots(g: Group): void {
     const M = this.map;
@@ -1534,6 +1975,10 @@ export class Battle {
     g.slotRoom = g.room;
     const room = M.rooms[g.room];
     if (!room) return;
+    if (g.setup && g.setup.doors.length) {
+      this.assignSetupSlots(g);
+      return;
+    }
     const m = this.members(g);
     const c = this.groupCentre(g);
     // entrance: the door of the target room nearest to the group
@@ -1637,8 +2082,18 @@ export class Battle {
     if (cur !== next) {
       const door = this.doorBetween(cur, next);
       const D = door >= 0 ? M.doors[door]! : null;
-      if (D && !doorOpen(D.state) && !(u.side === 'def' && D.state === 'locked')) {
+      if (D && !doorOpen(D.state) && !(u.side === M.keySide && D.state === 'locked')) {
         u.waitT += dt;
+        if (u.side === 'def' && D.state === 'locked') {
+          // locked out by a reprogrammed HQ: defenders force the door themselves, at half the attackers' time
+          const busy = this.units[D.breaker];
+          if (!(busy && busy !== u && busy.alive && busy.channel?.door === D.idx)) {
+            D.breaker = u.id;
+            u.channel = { kind: 'breach', door: D.idx, prog: 0, need: this.breachTime(u, D.idx) * 0.5 };
+          }
+          g.reason = 'forcing a door the attackers took over';
+          return;
+        }
         g.reason = u.side === 'def' ? 'sealed door' : 'locked door: drop the group on it to breach';
         u.path = [];
         return;
@@ -1741,9 +2196,10 @@ export class Battle {
       const tool = toolOf(u.lo) === 'breacher';
       D.state = tool ? 'destroyed' : 'breached';
       const where = D.gate ? 'the entrance (' + this.map.rooms[D.a]!.name + ')' : 'a door';
-      this.event(`${this.groups[u.group]?.name ?? 'Attackers'}: ${tool ? 'blew open' : 'forced'} ${where}${tool ? ' (destroyed)' : ''}`, 'att');
-      this.event(`Attackers ${tool ? 'destroyed' : 'forced'} ${where}${D.gate ? '' : ' near ' + this.map.rooms[D.a]!.name}`, 'def');
-      u.goal = -1;
+      const them = u.side === 'att' ? 'Attackers' : 'Defenders';
+      this.event(`${this.groups[u.group]?.name ?? them}: ${tool ? 'blew open' : 'forced'} ${where}${tool ? ' (destroyed)' : ''}`, u.side);
+      this.event(`${them} ${tool ? 'destroyed' : 'forced'} ${where}${D.gate ? '' : ' near ' + this.map.rooms[D.a]!.name}`, other(u.side));
+      if (u.side === 'att') u.goal = -1;
       return;
     }
     ch.prog += dt;
@@ -1780,11 +2236,16 @@ export class Battle {
       u.aimT += dt;
       return;
     }
+    if (u.reactT > 0) {
+      u.reactT -= dt;
+      return;
+    }
     if (u.cd > 0) return;
     const splashR = Math.min(2.2, ((w.dmg === 'explosive' ? 1 : 0) + (F.splash ?? 0)) * 0.9 + 0.2);
     if (splashR > 0.3 && this.units.some((a) => a.alive && a.side === u.side && !a.retreated && Math.hypot(a.x - tg.x, a.y - tg.y) <= splashR + 0.3)) {
       // too close to fire safely: strike with the weapon's butt instead
-      if (d <= 1.6 && u.kind === 'soldier') {
+      // (a lunge: anywhere inside the distance where firing would catch the shooter, so no stalemates)
+      if (d <= Math.max(1.6, splashR + 0.4) && u.kind === 'soldier') {
         u.cd = 1;
         const hit = this.rng() < 0.7;
         if (hit) this.damage(tg, 8, 'kinetic', u);
@@ -1797,10 +2258,12 @@ export class Battle {
     const type = w.dmg;
     let p = u.kind === 'turret' ? (d > F.opt ? F.acc * (1 - 0.65 * ((d - F.opt) / Math.max(1, F.max - F.opt))) : F.acc) : hitChance(w.k, d, type);
     if (u.moving) p *= 0.8;
-    // home advantage (v1.4, proposal): defenders settled in a room for 4 s aim 25 % better
-    if (u.side === 'def' && u.kind === 'soldier' && u.stillT > 4) p = Math.min(1, p * 1.25);
-    const cov = F.lob ? 0 : M.coverAgainst(u.x, u.y, tg.x, tg.y);
-    if (cov === 2) p *= COVER.hard;
+    // set up (2026-12-06; replaces the v1.4 home bonus): +50 % against enemies from the watched direction, −30 % otherwise
+    if (this.prepared(u)) p = this.fromFront(u, tg) ? Math.min(1, p * SETUP_FRONT) : p * SETUP_FLANK;
+    const cov = M.coverAgainst(u.x, u.y, tg.x, tg.y);
+    // lobbed shells clear cover but still do less to a soldier crouched behind it (2026-12-06, proposal)
+    if (F.lob) p *= cov === 2 ? LOB_COVER.hard : cov === 1 ? LOB_COVER.soft : 1;
+    else if (cov === 2) p *= COVER.hard;
     else if (cov === 1 && type !== 'kinetic') p *= COVER.soft;
     // riot shield: blocks 80 % of frontal shots
     if (tg.kind === 'soldier' && tg.lo.L.kind === 'tool' && tg.lo.L.k === 'shield') {
@@ -1885,7 +2348,7 @@ export class Battle {
       e.burnDps = Math.max(e.burnDps * (e.burnT > 0 ? 1 : 0), amount * ((DMG_INFO.plasma.burn ?? 0) / DMG_INFO.plasma.raw));
     }
     if (!dot && type === 'ion') {
-      const electronic = e.kind === 'turret' || BODIES[e.lo.body].electronic;
+      const electronic = e.kind !== 'soldier' || BODIES[e.lo.body].electronic;
       if (e.kind === 'soldier' && BODIES[e.lo.body].electronic) e.stun = Math.max(e.stun, 1);
       e.ionAcc += a;
       if (electronic && e.ionAcc >= 40) {
@@ -1893,6 +2356,7 @@ export class Battle {
         e.stun = Math.max(e.stun, 3);
       }
     }
+    if (src && !dot) e.hitBy.set(src.id, this.t);
     if (src && e.kind === 'soldier' && e.target < 0 && !e.vis.includes(src.id) && this.map.los(e.x, e.y, src.x, src.y)) e.vis.push(src.id);
     if (e.hp <= 0) {
       e.hp = 0;
@@ -1900,6 +2364,8 @@ export class Battle {
       e.channel = null;
       const g = this.groups[e.group];
       if (e.kind === 'turret') this.event('A turret was destroyed', 'both');
+      else if (e.kind === 'camera') this.event('A camera was destroyed', 'both');
+      else if (e.kind === 'device') this.event('The anti-warp device was destroyed: the global timer runs again', 'both');
       else if (g) {
         const left = this.members(g).length;
         if (!left) this.event(`${g.name} was wiped out`, 'both');
@@ -1943,13 +2409,13 @@ export class Battle {
       this.event('The command room is taken: planet captured', 'both');
       return;
     }
-    const attLeft = this.units.some((u) => u.side === 'att' && u.alive && !u.retreated);
+    const attLeft = this.units.some((u) => u.side === 'att' && u.kind === 'soldier' && u.alive && !u.retreated);
     if (!attLeft) {
       this.outcome = 'repelled';
       this.event('No attackers left inside: the HQ holds', 'both');
       return;
     }
-    if (this.t >= this.timerMax) {
+    if (this.timeLeft <= 0) {
       this.outcome = 'timer_expired';
       this.event("Time's up: defender reinforcements arrive", 'both');
     }

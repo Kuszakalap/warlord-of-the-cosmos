@@ -3,7 +3,7 @@
  * Fog of war follows the viewing side (D46, D47); enemies show only when seen (D48),
  * with last known positions, comms blips (D83) and alarms.
  */
-import { Application, BlurFilter, Container, Graphics, GraphicsContext, Text } from 'pixi.js';
+import { Application, BitmapText, BlurFilter, Container, Graphics, GraphicsContext, Text } from 'pixi.js';
 import { mk, MOD_COLOUR } from '@/shared/draw';
 import { pixiPath } from '@/shared/draw/pixi';
 import { K, dx, dy } from '@/data/hq';
@@ -47,6 +47,12 @@ export class BattleView {
   hoverRoom = -1;
   /** Door highlighted while a group icon is dragged over it. */
   hoverDoor = -1;
+  /** Rooms offered while picking the room to set up against (2026-12-06). */
+  pickRooms: number[] = [];
+  /** Debug overlay (D109): each soldier's behaviour and the reason. */
+  why = false;
+  private whyL = new Container();
+  private whyPool: BitmapText[] = [];
   glow = true;
   names = true;
   /** Replays: show everything, ignoring fog of war. */
@@ -81,7 +87,7 @@ export class BattleView {
     this.shotGlowL.blendMode = 'add';
     this.shotGlowL.alpha = 0.55;
     this.shotGlowL.addChild(this.shotFx.glow);
-    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.shotGlowL, this.shotFx.core, this.shotFx.labels);
+    this.world.addChild(this.staticL, this.glowL, this.labelL, this.unitGlowL, this.unitL, this.over, this.shotGlowL, this.shotFx.core, this.shotFx.labels, this.whyL);
     this.fitHQ();
   }
 
@@ -156,6 +162,7 @@ export class BattleView {
       this.side === 'att' && !this.reveal ? [...b.discovered].join('') + [...b.knownShape].join('') : '',
       this.names ? 1 : 0,
       this.glow ? 1 : 0,
+      M.keySide,
     ].join('|');
     if (ver === this.version) return;
     this.version = ver;
@@ -299,12 +306,34 @@ export class BattleView {
     }
     return ctx;
   }
-  private turretCtx(u: Unit): GraphicsContext {
-    const key = `turret|${this.b.power ? 1 : 0}`;
+  /** Placed cameras (hidden ones drawn faint, only their owner sees them) and the anti-warp device (2026-12-06). */
+  private objectCtx(u: Unit): GraphicsContext {
+    const key = `${u.kind}|${u.side}|${u.hidden ? 1 : 0}`;
     let ctx = this.ctxCache.get(key);
     if (!ctx) {
       ctx = new GraphicsContext();
-      const c = mk(pixiPath(ctx), SIDE_COL.def, this.b.power ? 1 : 0.45);
+      const col = SIDE_COL[u.side];
+      const g = new Graphics(ctx);
+      if (u.kind === 'camera') {
+        const a = u.hidden ? 0.45 : 1;
+        g.roundRect(-5, -4, 10, 8, 2).fill({ color: 0x0b1418, alpha: a }).stroke({ width: 1.4, color: col, alpha: a });
+        g.circle(0, 0, 2.2).fill({ color: col, alpha: a });
+        if (u.hidden) g.circle(0, 0, 7).stroke({ width: 1, color: col, alpha: 0.4 });
+      } else {
+        g.poly([0, -9, 9, 0, 0, 9, -9, 0]).fill({ color: 0x0b1418 }).stroke({ width: 1.8, color: col });
+        g.circle(0, 0, 3.5).fill({ color: 0xffffff });
+        g.circle(0, 0, 12).stroke({ width: 1, color: col, alpha: 0.5 });
+      }
+      this.ctxCache.set(key, ctx);
+    }
+    return ctx;
+  }
+  private turretCtx(u: Unit): GraphicsContext {
+    const key = `turret|${this.b.power ? 1 : 0}|${u.side}`;
+    let ctx = this.ctxCache.get(key);
+    if (!ctx) {
+      ctx = new GraphicsContext();
+      const c = mk(pixiPath(ctx), SIDE_COL[u.side], this.b.power ? 1 : 0.45);
       c.push(0, 0, 0, CELL / 10.5, CELL / 10.5);
       FX_ART.turret(c);
       c.pop();
@@ -332,7 +361,7 @@ export class BattleView {
         continue;
       }
       live.add(u.id);
-      const ctx = u.kind === 'turret' ? this.turretCtx(u) : this.soldierCtx(u);
+      const ctx = u.kind === 'turret' ? this.turretCtx(u) : u.kind === 'soldier' ? this.soldierCtx(u) : this.objectCtx(u);
       if (!g) {
         g = new Graphics(ctx);
         this.unitGfx.set(u.id, g);
@@ -348,7 +377,8 @@ export class BattleView {
       const x = p.x + (u.x - p.x) * alpha;
       const y = p.y + (u.y - p.y) * alpha;
       g.position.set(x * CELL, y * CELL);
-      g.rotation = u.kind === 'turret' ? u.face + Math.PI / 2 : u.face + Math.PI / 2;
+      g.rotation = u.kind === 'camera' || u.kind === 'device' ? 0 : u.face + Math.PI / 2;
+      if (u.kind === 'device') g.scale.set(1 + 0.08 * Math.sin(t * 4));
       g.alpha = u.stun > 0 ? 0.5 + 0.3 * Math.sin(t * 20) : 1;
       gl.position.copyFrom(g.position);
       gl.rotation = g.rotation;
@@ -367,6 +397,36 @@ export class BattleView {
     if (this.hoverRoom >= 0 && this.roomVisible(this.hoverRoom) !== 'none') {
       for (const c of M.rooms[this.hoverRoom]!.cells) o.rect((c % M.W) * CELL, Math.floor(c / M.W) * CELL, CELL, CELL);
       o.fill({ color: MOD_COLOUR, alpha: 0.05 });
+    }
+    for (const r of this.pickRooms) {
+      const room = M.rooms[r];
+      if (!room) continue;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+      for (const c of room.cells) o.rect((c % M.W) * CELL, Math.floor(c / M.W) * CELL, CELL, CELL);
+      o.fill({ color: 0xffd166, alpha: 0.06 + 0.06 * pulse });
+    }
+    // locks the attackers took over (Reprogram defences): an attacker-coloured mark on each closed door
+    if (M.keySide === 'att')
+      for (const d of M.doors) {
+        if (d.state !== 'locked' && d.state !== 'sealed') continue;
+        if (this.side === 'att' && !d.gate && !b.discovered[d.a] && !(d.b >= 0 && b.discovered[d.b])) continue;
+        o.circle(((d.p0[0] + d.p1[0]) / 2) * CELL, ((d.p0[1] + d.p1[1]) / 2) * CELL, 4).fill({ color: SIDE_COL.att, alpha: 0.9 });
+      }
+    // own set-ups: a bracket on each watched door in the group's colour
+    for (const g of b.groups) {
+      if (g.side !== this.side || !g.setup || g.order?.kind !== 'setup' || !b.members(g).length) continue;
+      const gc = this.groupColour(g.id);
+      for (const di of g.setup.doors) {
+        const D = M.doors[di];
+        if (!D) continue;
+        const mx = ((D.p0[0] + D.p1[0]) / 2) * CELL;
+        const my = ((D.p0[1] + D.p1[1]) / 2) * CELL;
+        const room = M.rooms[g.setup.room]!;
+        const a = Math.atan2(room.cy * CELL - my, room.cx * CELL - mx);
+        o.moveTo(mx + Math.cos(a - 1.2) * CELL * 0.9, my + Math.sin(a - 1.2) * CELL * 0.9)
+          .arc(mx, my, CELL * 0.9, a - 1.2, a + 1.2)
+          .stroke({ width: 2, color: gc, alpha: 0.75 });
+      }
     }
     if (this.hoverDoor >= 0) {
       const D = M.doors[this.hoverDoor];
@@ -491,5 +551,30 @@ export class BattleView {
         return { col: own ? this.groupColour(h.group) : SIDE_COL[h.side], own };
       },
     );
+    // debug overlay (D109): what each soldier is doing and why; only the selected group's when one is selected
+    let wk = 0;
+    if (this.why) {
+      const sc = (1 / Math.max(0.7, Math.min(2.2, this.view.s))) * 1.05;
+      for (const u of b.units) {
+        if (u.kind !== 'soldier' || !u.why || !this.unitGfx.get(u.id)?.visible) continue;
+        if (!(u.side === this.side || this.reveal)) continue;
+        if (this.selected >= 0 && u.group !== this.selected) continue;
+        let tx = this.whyPool[wk];
+        if (!tx) {
+          tx = new BitmapText({ text: '', style: { fontFamily: 'Inter, Arial, sans-serif', fontSize: 18, fill: 0xffffff, stroke: { color: 0x000000, width: 4 } } });
+          tx.anchor.set(0.5, 0);
+          this.whyPool.push(tx);
+          this.whyL.addChild(tx);
+        }
+        if (tx.text !== u.why) tx.text = u.why;
+        tx.tint = u.side === this.side && u.group >= 0 ? this.groupColour(u.group) : SIDE_COL[u.side];
+        const g = this.unitGfx.get(u.id)!;
+        tx.position.set(g.position.x, g.position.y + RING + 5);
+        tx.scale.set(sc * 0.5);
+        tx.visible = true;
+        wk++;
+      }
+    }
+    for (; wk < this.whyPool.length; wk++) this.whyPool[wk]!.visible = false;
   }
 }

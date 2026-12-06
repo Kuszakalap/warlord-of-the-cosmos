@@ -281,10 +281,15 @@ export class BattleMap {
     if (e === 1) return -1;
     const s = this.doors[e - 2]!.state;
     if (doorOpen(s)) return 0;
-    if (side === 'def') return s === 'locked' ? 0.3 : -1;
+    // the side the locks answer to walks through locked doors (defenders, or attackers after Reprogram)
+    if (side === this.keySide) return s === 'locked' ? 0.3 : -1;
+    // defenders locked out by a reprogrammed HQ force doors on their own, faster than attackers (2026-12-06)
+    if (side === 'def') return s === 'locked' ? 3 : -1;
     // attackers never path through a closed door: they breach only when ordered to (D105)
     return -1;
   }
+  /** Which side the HQ's locks answer to: defenders, or attackers after Reprogram defences (2026-12-06). */
+  keySide: 'att' | 'def' = 'def';
   /** Door index on edge (i, d), or -1. */
   doorOn(i: number, d: number): number {
     const e = this.edge[i * 4 + d]!;

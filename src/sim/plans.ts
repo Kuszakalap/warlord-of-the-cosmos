@@ -130,9 +130,8 @@ export const distOfForm = (f: FormKey): Dist => {
 export function roleOf(u: Loadout): 'medic' | 'engineer' | 'breacher' | 'scout' | 'shield' | 'fighter' {
   const t = toolOf(u);
   if (t === 'medkit' || u.rear === 'medpack') return 'medic';
-  if (t === 'repair' || u.body === 'engineer') return 'engineer';
+  if (u.body === 'engineer') return 'engineer';
   if (t === 'breacher') return 'breacher';
-  if (t === 'scanner' || t === 'hacker' || u.rear === 'drone') return 'scout';
   if (t === 'shield') return 'shield';
   return 'fighter';
 }
@@ -140,13 +139,12 @@ export function roleOf(u: Loadout): 'medic' | 'engineer' | 'breacher' | 'scout' 
 /** The Auto plan built from a loadout (spec/04 §4.4). Settings it doesn't lock stay 'auto'. */
 export function autoPlan(u: Loadout): Plan {
   const ws = weaponsOf(u);
-  const tough = u.body === 'heavy' || u.body === 'armoured' || (u.L.kind === 'tool' && u.L.k === 'shield');
+  const tough = u.body === 'heavy' || (u.L.kind === 'tool' && u.L.k === 'shield');
   const role = roleOf(u);
   const base: Partial<Settings> = {};
   if (role === 'medic') Object.assign(base, { place: 'middle', tool: 'safe' });
   if (role === 'engineer') Object.assign(base, { place: 'middle' });
   if (role === 'breacher' || role === 'shield') Object.assign(base, { place: 'front' });
-  if (u.stealth) Object.assign(base, { target: 'support' });
   const sorted = ws.slice().sort((a, b) => FORMS[a.k].opt - FORMS[b.k].opt);
   const short = sorted[0];
   const long = sorted[sorted.length - 1];

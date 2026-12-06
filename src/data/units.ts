@@ -25,7 +25,7 @@ export const DMG_INFO: Record<DmgType, DmgInfo> = {
   ion: {
     n: 'Ion',
     raw: 0.7,
-    fx: 'Every 40 ion damage shuts electronics down for 3 s (turrets, cameras, blast doors). Synth bodies are stunned for 1 s.',
+    fx: 'Every 40 ion damage shuts electronics down for 3 s (turrets, cameras, the anti-warp device).',
   },
   explosive: { n: 'Explosive', raw: 0.75, fx: 'Splash +1 cell. Damages cover and barricades. Hurts friends too.' },
 };
@@ -60,29 +60,16 @@ export interface Body {
   speed: number;
   sight: number;
   heavyOneArm?: boolean;
-  electronic?: boolean;
-  gasImmune?: boolean;
-  repairOnly?: boolean;
-  stealthBias?: boolean;
+  /** Share of the final damage it takes (after armour and shields); 1 = all. */
+  dr?: number;
   toolSpeed?: number;
   note: string;
 }
+/** Three bodies (2026-12-06): light, heavy, engineer. Armoured trooper, synth and infiltrator removed. */
 const BODY_DATA = {
-  light: { n: 'Light trooper', hp: 100, speed: 3.0, sight: 12, note: 'Fast and quiet.' },
-  armoured: { n: 'Armoured trooper', hp: 130, speed: 2.6, sight: 12, note: 'All-rounder.' },
-  heavy: { n: 'Heavy suit', hp: 170, speed: 2.0, sight: 11, heavyOneArm: true, note: 'Slow and tough; holds a two-handed weapon in one arm.' },
-  synth: {
-    n: 'Synth',
-    hp: 120,
-    speed: 2.6,
-    sight: 13,
-    electronic: true,
-    gasImmune: true,
-    repairOnly: true,
-    note: 'Machine: immune to gas; stunned by ion; repaired, not healed.',
-  },
-  infiltrator: { n: 'Infiltrator suit', hp: 85, speed: 3.2, sight: 12, stealthBias: true, note: 'Fragile; usually carries a stealth field.' },
-  engineer: { n: 'Engineer rig', hp: 110, speed: 2.6, sight: 12, toolSpeed: 1.5, note: 'Tools and room actions 1.5× faster.' },
+  light: { n: 'Light trooper', hp: 100, speed: 3.2, sight: 12, note: 'Fast.' },
+  heavy: { n: 'Heavy suit', hp: 140, speed: 2.0, sight: 11, heavyOneArm: true, dr: 0.7, note: 'Slow; takes 30 % less damage; holds a two-handed weapon in one arm.' },
+  engineer: { n: 'Engineer rig', hp: 110, speed: 2.6, sight: 12, toolSpeed: 1.5, note: 'Tools and room actions 1.5× faster; sets up hidden cameras; can scan the neighbouring rooms.' },
 } as const satisfies Record<string, Body>;
 export type BodyKey = keyof typeof BODY_DATA;
 export const BODIES: Record<BodyKey, Body> = BODY_DATA;
@@ -165,31 +152,21 @@ export const FORMS: Record<FormKey, Form> = FORM_DATA;
 export const FORM_KEYS = Object.keys(FORMS) as FormKey[];
 export const form = (k: FormKey): Form => FORMS[k];
 
+/** Tools (2026-12-06: scanner, hacking kit and repair tool removed). */
 export const TOOLS = {
   shield: { n: 'Riot shield', note: 'Moving hard cover: blocks 80 % of shots from the front; carrier moves 10 % slower.' },
-  breacher: { n: 'Breaching tool', note: 'Forces sealed doors and gates (6 s), welded shafts (8 s), blast doors (12 s); Reinforced doubles the time.' },
-  scanner: { n: 'Scanner', note: 'Reveals stealthed units and mines within 8 cells; needed for scanner room actions.' },
-  hacker: { n: 'Hacking kit', note: 'Needed for hacks: cameras, turrets, locks, checkpoints.' },
-  medkit: { n: 'Medkit', note: 'Heals one ally 15 HP/s while channelling (not synths).' },
-  repair: { n: 'Repair tool', note: 'Repairs turrets, doors and the generator; repairs synths 15 HP/s.' },
+  breacher: { n: 'Breaching tool', note: 'Breaches doors in 4 s instead of 10 s and destroys them; sealed or blast doors and Reinforced rooms double the time.' },
+  medkit: { n: 'Medkit', note: 'Heals one ally 15 HP/s while channelling.' },
 } as const;
 export type ToolKey = keyof typeof TOOLS;
 
+/** Back items (2026-12-06: jetpack, exoskeleton, comms pack, drone dock and rebreather removed; stealth field removed). */
 export const REAR = {
-  jetpack: { n: 'Jetpack', note: 'Hops up to 3 cells over cover and furniture every 6 s.' },
-  exo: { n: 'Exoskeleton', note: 'Holds a two-handed weapon in one arm; +10 % speed.' },
-  comms: {
-    n: 'Comms pack',
-    note: 'Listening post (D83): senses enemies in neighbouring rooms through walls as rough blips; the enemy senses its group the same way.',
-  },
-  drone: { n: 'Drone dock', note: 'Scout drone up to 10 cells ahead, sight 8, 20 HP; may discover rooms.' },
+  none: { n: 'No back item', note: 'Nothing on the back.' },
   shieldgen: { n: 'Shield generator', note: 'Allies within 3 cells get a 40-HP shield that recharges 5 HP/s after 3 s unhit; ion does double to it.' },
-  rebreather: { n: 'Rebreather', note: 'Immune to gas.' },
-  medpack: { n: 'Med pack', note: 'Group members within 4 cells regain 2 HP/s (not synths).' },
+  medpack: { n: 'Med pack', note: 'Group members within 4 cells regain 2 HP/s.' },
 } as const;
 export type RearKey = keyof typeof REAR;
-
-export const MODS = { stealth: { n: 'Stealth field', note: 'Only seen within 3 cells unless by scanner or checkpoint; firing reveals the unit for 2 s.' } } as const;
 
 /** Hit-chance multipliers when the target is behind cover. */
 export const COVER = { hard: 0.3, soft: 0.55 } as const; // v1.5: stronger cover (user 2026-12-05); was 0.5 / 0.7
@@ -202,7 +179,6 @@ export interface Loadout {
   R: Hand & { kind: 'form' };
   L: Hand;
   rear: RearKey;
-  stealth: boolean;
 }
 
 /** Hit chance at distance d (cells), before cover. */
@@ -238,7 +214,7 @@ export function genUnit(r: Rng): Loadout {
   const armour = pick(r, ARMOUR_KEYS);
   const rear = pick(r, Object.keys(REAR) as RearKey[]);
   const R = { kind: 'form' as const, k: pick(r, FORM_KEYS), dmg: pick(r, DMG) };
-  const oneArmHeavy = !!(BODIES[bodyK] as Body).heavyOneArm || rear === 'exo';
+  const oneArmHeavy = !!(BODIES[bodyK] as Body).heavyOneArm;
   let L: Hand;
   if (FORMS[R.k].hands === 2 && !oneArmHeavy) L = { kind: 'both' };
   else {
@@ -251,8 +227,7 @@ export function genUnit(r: Rng): Loadout {
     } else if (x < 0.88) L = { kind: 'tool', k: pick(r, (Object.keys(TOOLS) as ToolKey[]).filter((t) => t !== 'shield')) };
     else L = { kind: 'tool', k: 'shield' };
   }
-  const stealth = r() < ((BODIES[bodyK] as Body).stealthBias ? 0.6 : 0.12);
-  return { body: bodyK, armour, R, L, rear, stealth };
+  return { body: bodyK, armour, R, L, rear };
 }
 
 /** Weapons a loadout carries (one active at a time, D67). */
@@ -262,7 +237,6 @@ export const toolOf = (u: Loadout): ToolKey | null => (u.L.kind === 'tool' ? u.L
 export function unitStats(u: Loadout) {
   const B: Body = BODIES[u.body];
   let speed = B.speed;
-  if (u.rear === 'exo') speed *= 1.1;
   if (u.L.kind === 'tool' && u.L.k === 'shield') speed *= 0.9;
   const best = weaponsOf(u)
     .map((w) => ({ w, v: dps(w.k, w.dmg, null) }))

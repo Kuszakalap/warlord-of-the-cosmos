@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RULES, aiBuild, bfs, blockOf, checklist, exportLayout, importLayout, newState, placedOf, reroll, doors } from './hq';
+import { RULES, PERSONALITY_KEYS, aiBuild, bfs, blockOf, checklist, exportLayout, importLayout, newState, placedOf, reroll, doors } from './hq';
 
 describe('HQ builder rules', () => {
   it('AI builds are deterministic for a seed', () => {
@@ -22,7 +22,12 @@ describe('HQ builder rules', () => {
       if (d >= RULES.CORE_PREF) deep++;
     }
     expect(valid).toBe(N);
-    expect(deep).toBeGreaterThanOrEqual(N - Math.ceil(N / 40));
+    // CORE_PREF is a preference (CORE_MIN is the rule); since 2026-12-06 the network rooms wait for the command room
+    expect(deep).toBeGreaterThanOrEqual(Math.floor(N * 0.85));
+  }, 120_000);
+
+  it('every AI personality builds valid HQs (2026-12-06)', () => {
+    for (const p of PERSONALITY_KEYS) for (let seed = 1; seed <= 6; seed++) expect(checklist(aiBuild(seed, p).st).ok, `${p} seed ${seed}`).toBe(true);
   }, 120_000);
 
   it('rerolls replace only marked, unplaced blocks', () => {

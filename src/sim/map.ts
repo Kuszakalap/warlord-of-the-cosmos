@@ -59,6 +59,10 @@ export interface BDoor {
   breaker: number;
   /** Held open this tick by someone in the doorway (sight passes). */
   ajar: boolean;
+  /** A doorless opening blown by a breach charge (2026-12-06): always open. */
+  hole?: boolean;
+  /** Seconds left of a defender lockdown (2026-12-06): sealed and can't be breached meanwhile. */
+  lockT?: number;
 }
 export interface BFixture {
   idx: number;
@@ -92,9 +96,10 @@ export class BattleMap {
   readonly doors: BDoor[] = [];
   readonly fixtures: BFixture[] = [];
   readonly coreRoom: number;
-  readonly entryRooms: number[];
+  /** Rooms attackers can enter from outside: entries, plus rooms with a breach-charge hole in an outer wall. */
+  entryRooms: number[];
   /** Room-graph distance (doors) from each room to the command room. */
-  readonly coreDist: number[];
+  coreDist: number[];
 
   constructor(readonly hq: HQState) {
     const M = MARGIN;
@@ -288,6 +293,82 @@ export class BattleMap {
     // attackers never path through a closed door: they breach only when ordered to (D105)
     return -1;
   }
+  /**
+   * A door-sized (2-cell) wall section at cell i, side d, that a breach charge could open, or null (2026-12-06).
+   * Never next to an existing opening, never in a Reinforced room's walls, outer walls only facing open ground.
+   */
+  wallAt(i: number, d: number): { cells: [number, number]; d: number } | null {
+    if (i < 0 || d < 0 || d > 3) return null;
+    const j = this.step(i, d);
+    if (j < 0 || this.edge[i * 4 + d] !== 1) return null;
+    const ra = this.room[i]!;
+    const rb = this.room[j]!;
+    if (ra < 0 && rb < 0) return null;
+    // work from the inside cell
+    if (ra < 0) return this.wallAt(j, (d + 2) % 4);
+    if (rb === ra) return null;
+    if (rb < 0 && !this.exterior[j]) return null;
+    if (this.rooms[ra]!.mods.includes('reinforced') || (rb >= 0 && this.rooms[rb]!.mods.includes('reinforced'))) return null;
+    const along = d === 0 || d === 2 ? [1, -1] : [this.W, -this.W];
+    for (const s of along) {
+      const k = i + s;
+      const k2 = this.step(k, d);
+      if (k < 0 || k2 < 0 || this.room[k] !== ra || this.room[k2] !== rb || this.edge[k * 4 + d] !== 1) continue;
+      if (rb < 0 && !this.exterior[k2]) continue;
+      return { cells: s > 0 ? [i, k] : [k, i], d };
+    }
+    return null;
+  }
+  /** Blows the wall section open: a permanent doorless opening (breach charge, 2026-12-06). Returns the new door's index. */
+  blastWall(i: number, d: number): number {
+    const w = this.wallAt(i, d);
+    if (!w) return -1;
+    const [c0, c1] = w.cells;
+    const a = this.room[c0]!;
+    const o0 = this.step(c0, w.d);
+    const o1 = this.step(c1, w.d);
+    const b = this.room[o0]!;
+    const x0 = c0 % this.W;
+    const y0 = Math.floor(c0 / this.W);
+    const x1 = c1 % this.W;
+    const y1 = Math.floor(c1 / this.W);
+    // the opening's end points on the shared edge
+    const edgePts = (x: number, y: number): [number, number][] =>
+      [
+        [[x, y], [x + 1, y]],
+        [[x + 1, y], [x + 1, y + 1]],
+        [[x, y + 1], [x + 1, y + 1]],
+        [[x, y], [x, y + 1]],
+      ][w.d] as [number, number][];
+    const pts = [...edgePts(x0, y0), ...edgePts(x1, y1)].sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    const door: BDoor = { idx: this.doors.length, a, b, gate: b < 0, cellsA: [c0, c1], cellsB: [o0, o1], p0: pts[0]!, p1: pts[pts.length - 1]!, d: w.d, state: 'destroyed', breach: 0, breaker: -1, ajar: false, hole: true };
+    for (const [p, q] of [
+      [c0, o0],
+      [c1, o1],
+    ] as const) {
+      this.edge[p * 4 + w.d] = door.idx + 2;
+      this.edge[q * 4 + ((w.d + 2) % 4)] = door.idx + 2;
+      this.blocked[p] = 0;
+      this.blocked[q] = 0;
+    }
+    this.doors.push(door);
+    const ra = this.rooms[a]!;
+    if (b >= 0) {
+      const rb = this.rooms[b]!;
+      ra.doors.push(door.idx);
+      rb.doors.push(door.idx);
+      if (!ra.nbrs.includes(b)) ra.nbrs.push(b);
+      if (!rb.nbrs.includes(a)) rb.nbrs.push(a);
+      this.coreDist = this.roomDist([this.coreRoom]);
+    } else {
+      // a new way in from outside
+      ra.gateOut.push(o0, o1);
+      if (ra.gate < 0) ra.gate = door.idx;
+      if (!this.entryRooms.includes(a)) this.entryRooms = [...this.entryRooms, a];
+    }
+    return door.idx;
+  }
+
   /** Which side the HQ's locks answer to: defenders, or attackers after Reprogram defences (2026-12-06). */
   keySide: 'att' | 'def' = 'def';
   /** Door index on edge (i, d), or -1. */

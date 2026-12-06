@@ -11,7 +11,7 @@ const {RULES,FN,MODS,K,DX,DY}=H;
 const CELL=24,MODC=0xeaf6ff,SIDE={you:0x3fe0b0,ai:0xff6b57};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let sel=null,S={mode:'you',seed:1+Math.floor(Math.random()*9998),names:true,power:false,glow:true},st=null,held=null,hover=null,marks=new Set(),aiTimer=null,done=false;
+let sel=null,S={mode:'you',pers:'balanced',seed:1+Math.floor(Math.random()*9998),names:true,power:false,glow:true},st=null,held=null,hover=null,marks=new Set(),aiTimer=null,done=false;
 
 
 /* ---------- Pixi scene ---------- */
@@ -158,7 +158,7 @@ function renderInspect(id){
 function hint(){
   const h=$('hint');
   if(done){h.innerHTML='HQ confirmed. Start a <b>New deal</b> to build another.';return}
-  if(locked()){h.innerHTML='The <b>Balanced</b> AI is building with the same set and reroll rules.';return}
+  if(locked()){h.innerHTML=`The <b>${H.PERSONALITIES[S.pers].n}</b> AI is building with the same set and reroll rules. ${H.PERSONALITIES[S.pers].note}`;return}
   if(held)h.innerHTML='<b>Click</b> to place · <b>R</b> or right-click to rotate · <b>Esc</b> to put back';
   else if(!st.placed.size)h.innerHTML='Pick an <b>entry</b> from the set to start. Drag to pan, scroll to zoom.';
   else h.innerHTML='Pick a block from the set · click a placed block to inspect or move it · click a door with <b>white</b> hinges to open or close it';
@@ -169,14 +169,16 @@ function newDeal(){
   clearTimeout(aiTimer);aiTimer=null;done=false;held=null;sel=null;marks.clear();$('done').hidden=true;$('seed').value=S.seed;
   document.documentElement.style.setProperty('--side',S.mode==='ai'?'#ff6b57':'#3fe0b0');
   if(S.mode==='you'){st=H.newState(S.seed);fit();redraw();renderInspect(null);return}
-  const res=H.aiBuild(S.seed);st=H.newState(S.seed);
+  const res=H.aiBuild(S.seed,S.pers,3);st=H.newState(S.seed);
   st.set=res.dealt;st.byId=new Map(res.dealt.map(b=>[b.id,b]));st.rerolls=RULES.REROLLS-res.rerollsUsed;
   const tmp=res.st;let i=0;fitTo(tmp);redraw();renderInspect(null);
-  const step=()=>{if(i>=res.steps.length){aiTimer=null;fit();renderSide();renderTray();return}const s=res.steps[i++];H.place(st,st.byId.get(s.id),s.rot,s.ox,s.oy);redraw();aiTimer=setTimeout(step,matchMedia('(prefers-reduced-motion: reduce)').matches?0:220)};
+  const step=()=>{if(i>=res.steps.length){aiTimer=null;st.closed=new Set(res.st.closed);redraw();fit();renderSide();renderTray();return}const s=res.steps[i++];H.place(st,st.byId.get(s.id),s.rot,s.ox,s.oy);redraw();aiTimer=setTimeout(step,matchMedia('(prefers-reduced-motion: reduce)').matches?0:220)};
   aiTimer=setTimeout(step,300);
 }
 function fitTo(s2){const keep=st;st=s2;fit();st=keep}
 $('mYou').onclick=()=>{S.mode='you';$('mYou').setAttribute('aria-pressed','true');$('mAI').setAttribute('aria-pressed','false');newDeal()};
+$('pers').innerHTML=Object.entries(H.PERSONALITIES).map(([k,P])=>`<option value="${k}" title="${P.note}">${P.n}</option>`).join('');
+$('pers').onchange=e=>{S.pers=e.target.value;S.mode='ai';$('mAI').setAttribute('aria-pressed','true');$('mYou').setAttribute('aria-pressed','false');newDeal()};
 $('mAI').onclick=()=>{S.mode='ai';$('mAI').setAttribute('aria-pressed','true');$('mYou').setAttribute('aria-pressed','false');newDeal()};
 $('deal').onclick=()=>{S.seed=1+Math.floor(Math.random()*9998);newDeal()};
 $('seed').onchange=e=>{S.seed=Math.max(1,parseInt(e.target.value)||1);newDeal()};

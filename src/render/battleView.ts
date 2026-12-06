@@ -13,12 +13,21 @@ import { MARGIN } from '@/sim/map';
 import type { Battle, Unit } from '@/sim/battle';
 import type { Side } from '@/sim/roster';
 import { ShotLayer, DMG_COL } from './shotFx';
-import { TICK } from '@/sim/battle';
+import { TICK, LOCKDOWN_TIME } from '@/sim/battle';
 
 export const SIDE_COL: Record<Side, number> = { att: 0xff6b57, def: 0x3fe0b0 };
 /** Soldier art scale: a soldier is about 0.7 of a cell wide (smaller than v1.2, user 2026-12-05). */
 const UNIT_SCALE = CELL / 32;
 const RING = CELL * 0.42;
+/** Special rooms (2026-12-06): outlined and named for both sides. */
+export const SPECIAL_COL = 0xc39bff;
+const SPECIAL_ICON: Record<string, string> = { core: '★', generator: '↯', security: '◉', lifesupport: '✚' };
+/** Cell-edge segment (cell units) of cell c on side d (0 up, 1 right, 2 down, 3 left). */
+export function edgeSeg(W: number, c: number, d: number): [number, number, number, number] {
+  const x = c % W;
+  const y = Math.floor(c / W);
+  return d === 0 ? [x, y, x + 1, y] : d === 1 ? [x + 1, y, x + 1, y + 1] : d === 2 ? [x, y + 1, x + 1, y + 1] : [x, y, x, y + 1];
+}
 
 export interface ViewState {
   x: number;
@@ -49,6 +58,10 @@ export class BattleView {
   hoverDoor = -1;
   /** Rooms offered while picking the room to set up against (2026-12-06). */
   pickRooms: number[] = [];
+  /** Lockdown pick (2026-12-06): doors that can be sealed pulse while the player chooses one. */
+  lockPick = false;
+  /** Breach charge pick: the wall section under the cursor and whether it can be blown. */
+  chargePick: { cells: [number, number]; d: number; ok: boolean } | null = null;
   /** Debug overlay (D109): each soldier's behaviour and the reason. */
   why = false;
   private whyL = new Container();
@@ -184,15 +197,15 @@ export class BattleView {
       s.add(k);
     };
     for (const d of M.doors) {
-      if (d.gate) continue;
+      if (d.gate && !d.hole) continue;
       const ra = M.rooms[d.a]!;
-      const rb = M.rooms[d.b]!;
+      const rb = d.b >= 0 ? M.rooms[d.b]! : null;
       d.cellsA.forEach((c, i) => {
         const x = c % M.W;
         const y = Math.floor(c / M.W);
         add(ra.id, K(x - MARGIN, y - MARGIN) + ':' + d.d);
         const c2 = d.cellsB[i]!;
-        add(rb.id, K((c2 % M.W) - MARGIN, Math.floor(c2 / M.W) - MARGIN) + ':' + ((d.d + 2) % 4));
+        if (rb) add(rb.id, K((c2 % M.W) - MARGIN, Math.floor(c2 / M.W) - MARGIN) + ':' + ((d.d + 2) % 4));
       });
     }
     const hq = b.map.hq;
@@ -236,7 +249,7 @@ export class BattleView {
           c.alpha = keep;
           c.pop();
         }
-        if (this.names) {
+        if (this.names && !b.isSpecial(r.idx)) {
           const t = new Text({ text: r.name, style: { fontFamily: 'Inter, sans-serif', fontSize: 10, fill: 0xd3e6e8, align: 'center' } });
           t.anchor.set(0.5, 0.5);
           t.position.set(r.cx * CELL, r.cy * CELL + 8);
@@ -252,9 +265,21 @@ export class BattleView {
     for (const d of M.doors) {
       const visA = this.roomVisible(d.a) === 'full';
       const visB = d.b >= 0 && this.roomVisible(d.b) === 'full';
-      if (!visA && !visB && !(d.gate && this.side === 'att')) continue;
+      const holeSeen = !!d.hole && (this.roomVisible(d.a) !== 'none' || (d.b >= 0 && this.roomVisible(d.b) !== 'none'));
+      if (!visA && !visB && !(d.gate && this.side === 'att') && !holeSeen) continue;
       const mx = ((d.p0[0] + d.p1[0]) / 2) * CELL;
       const my = ((d.p0[1] + d.p1[1]) / 2) * CELL;
+      if (d.hole) {
+        // a blown wall section (breach charge): broken ends and rubble across the gap
+        const ux = d.p1[0] - d.p0[0];
+        const uy = d.p1[1] - d.p0[1];
+        const L = Math.hypot(ux, uy) || 1;
+        const nx = (-uy / L) * CELL * 0.35;
+        const ny = (ux / L) * CELL * 0.35;
+        for (const e of [d.p0, d.p1]) c.line(e[0] * CELL - nx, e[1] * CELL - ny, e[0] * CELL + nx, e[1] * CELL + ny, { mod: 1, w: 2 });
+        for (const k of [0.15, 0.35, 0.5, 0.68, 0.85]) c.dot((d.p0[0] + ux * k) * CELL + ((k * 37) % 1 - 0.5) * 6, (d.p0[1] + uy * k) * CELL + ((k * 53) % 1 - 0.5) * 6, 1.6, { mod: 1 });
+        continue;
+      }
       if (d.state === 'destroyed') {
         for (const k of [-0.6, -0.2, 0.25, 0.55]) c.dot(mx + (d.p1[0] - d.p0[0]) * CELL * k * 0.5 + k * 3, my + (d.p1[1] - d.p0[1]) * CELL * k * 0.5 - k * 3, 1.3, { dim: 1 });
         continue;
@@ -280,6 +305,30 @@ export class BattleView {
     }
     this.staticL.addChild(new Graphics(ghost), new Graphics(ctx));
     if (this.glow) this.glowL.addChild(new Graphics(ctx));
+    // special rooms (2026-12-06): outline, faint tint and an icon + name, for both sides from the start
+    const sp = new Graphics();
+    for (const r of M.rooms) {
+      if (!b.isSpecial(r.idx) || this.roomVisible(r.idx) === 'none') continue;
+      const own = new Set(r.cells);
+      for (const cc of r.cells) sp.rect((cc % M.W) * CELL, Math.floor(cc / M.W) * CELL, CELL, CELL);
+      sp.fill({ color: SPECIAL_COL, alpha: 0.05 });
+      for (const cc of r.cells)
+        for (let d = 0; d < 4; d++) {
+          const j = M.step(cc, d);
+          if ((j >= 0 && own.has(j)) || M.edge[cc * 4 + d] !== 1) continue; // gaps at doors and blown holes
+          const [x0, y0, x1, y1] = edgeSeg(M.W, cc, d);
+          sp.moveTo(x0 * CELL, y0 * CELL).lineTo(x1 * CELL, y1 * CELL);
+        }
+      sp.stroke({ width: 2, color: SPECIAL_COL, alpha: 0.85 });
+      const key = r.t === 'core' ? 'core' : r.fn;
+      const t = new Text({ text: `${SPECIAL_ICON[key] ?? '◆'} ${r.name}`, style: { fontFamily: 'Inter, sans-serif', fontSize: 11, fontWeight: '600', fill: SPECIAL_COL, align: 'center', stroke: { color: 0x000000, width: 3 } } });
+      t.anchor.set(0.5, 0.5);
+      t.position.set(r.cx * CELL, r.cy * CELL + 8);
+      t.resolution = 3;
+      this.labelL.addChild(t);
+    }
+    this.staticL.addChild(sp);
+    if (this.glow) this.glowL.addChild(new Graphics(sp.context));
     function shift(s: Set<string>): Set<string> {
       const out = new Set<string>();
       for (const k of s) {
@@ -293,14 +342,14 @@ export class BattleView {
 
   private soldierCtx(u: Unit): GraphicsContext {
     const hand = u.weapons[u.wi]?.hand ?? 'R';
-    const key = `${u.side}|${u.typeId}|${hand}|${u.lo.stealth ? 1 : 0}`;
+    const key = `${u.side}|${u.typeId}|${hand}`;
     let ctx = this.ctxCache.get(key);
     if (!ctx) {
       ctx = new GraphicsContext();
       const sc = UNIT_SCALE;
       const c = mk(pixiPath(ctx), SIDE_COL[u.side], 1, 1 / Math.max(0.6, sc * 2));
       c.push(0, 0, 0, sc, sc);
-      drawSoldier(c, u.lo, hand);
+      drawSoldier(c, u.lo, hand, true);
       c.pop();
       this.ctxCache.set(key, ctx);
     }
@@ -435,6 +484,40 @@ export class BattleView {
         o.moveTo(D.p0[0] * CELL, D.p0[1] * CELL).lineTo(D.p1[0] * CELL, D.p1[1] * CELL).stroke({ width: 7, color: 0xffd166, alpha: 0.35 + 0.35 * pulse });
         o.circle(((D.p0[0] + D.p1[0]) / 2) * CELL, ((D.p0[1] + D.p1[1]) / 2) * CELL, CELL * 0.9).stroke({ width: 1.5, color: 0xffd166, alpha: 0.8 });
       }
+    }
+    // lockdown (2026-12-06): sealed doors in the defenders' colour with a countdown ring
+    for (const D of M.doors) {
+      if (!((D.lockT ?? 0) > 0)) continue;
+      if (this.side === 'att' && !this.reveal && !D.gate && !b.discovered[D.a] && !(D.b >= 0 && b.discovered[D.b])) continue;
+      const mx = ((D.p0[0] + D.p1[0]) / 2) * CELL;
+      const my = ((D.p0[1] + D.p1[1]) / 2) * CELL;
+      o.moveTo(D.p0[0] * CELL, D.p0[1] * CELL).lineTo(D.p1[0] * CELL, D.p1[1] * CELL).stroke({ width: 5, color: SIDE_COL.def, alpha: 0.9 });
+      const f = (D.lockT ?? 0) / LOCKDOWN_TIME;
+      o.moveTo(mx, my - CELL * 0.85).arc(mx, my, CELL * 0.85, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f).stroke({ width: 2, color: SIDE_COL.def, alpha: 0.85 });
+    }
+    if (this.lockPick) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+      for (const D of M.doors) {
+        if (D.hole || D.state === 'destroyed' || (D.lockT ?? 0) > 0) continue;
+        o.circle(((D.p0[0] + D.p1[0]) / 2) * CELL, ((D.p0[1] + D.p1[1]) / 2) * CELL, CELL * 0.55).stroke({ width: 1.5, color: SIDE_COL.def, alpha: 0.35 + 0.4 * pulse });
+      }
+    }
+    if (this.chargePick) {
+      const cp = this.chargePick;
+      const col = cp.ok ? 0xffd166 : 0xff4d4d;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 8);
+      for (const cc of cp.cells) {
+        const [x0, y0, x1, y1] = edgeSeg(M.W, cc, cp.d);
+        o.moveTo(x0 * CELL, y0 * CELL).lineTo(x1 * CELL, y1 * CELL);
+      }
+      o.stroke({ width: 7, color: col, alpha: 0.4 + 0.4 * pulse });
+    }
+    // engineers scanning (2026-12-06): a sweeping ring; the enemy sees them while they scan
+    for (const u of b.units) {
+      if (u.channel?.action !== 'scan' || !u.alive) continue;
+      if (!(this.reveal || u.side === this.side || b.seen[this.side].has(u.id))) continue;
+      const k = (t * 0.8) % 1;
+      o.circle(u.x * CELL, u.y * CELL, CELL * (0.6 + 2.4 * k)).stroke({ width: 1.5, color: SIDE_COL[u.side], alpha: 0.7 * (1 - k) });
     }
     // capture ring in the command room
     if (b.capture > 0 && (this.side === 'def' || b.discovered[M.coreRoom])) {

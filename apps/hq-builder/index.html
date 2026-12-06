@@ -40,10 +40,11 @@ header p{margin:0;color:var(--mute);font-size:14px;max-width:80ch}
 .btn:focus-visible,input:focus-visible{outline:2px solid var(--side);outline-offset:2px}
 .bar label{color:var(--mute);font-size:14px;display:flex;gap:6px;align-items:center}
 .bar input[type=number]{width:92px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 8px;font-size:16px}
+#pers{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:0 8px;font-size:15px}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--side)}
 </style>
 <nav class="bar" aria-label="Builder controls">
-  <div class="grp" role="group" aria-label="Who builds"><button class="btn" id="mYou" aria-pressed="true">You build</button><button class="btn" id="mAI" aria-pressed="false">AI builds (Balanced)</button></div>
+  <div class="grp" role="group" aria-label="Who builds"><button class="btn" id="mYou" aria-pressed="true">You build</button><button class="btn" id="mAI" aria-pressed="false">AI builds</button><select id="pers" aria-label="AI personality"></select></div>
   <div class="grp"><label>Seed <input id="seed" type="number" inputmode="numeric" min="1"></label><button class="btn" id="deal">New deal</button></div>
   <div class="grp"><button class="btn" id="rot" title="Rotate the held block (R or right-click)">Rotate ⟳</button><button class="btn" id="fit">Fit view</button></div>
   <label><input type="checkbox" id="names" checked> Names</label>

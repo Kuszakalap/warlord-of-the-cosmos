@@ -6,14 +6,14 @@ import { mk, canvasPath } from '@/shared/draw';
 import { drawSoldier } from '@/render/art/soldierArt';
 import { drawBlock } from '@/render/art/hqArt';
 import { BattleMap, MARGIN } from '@/sim/map';
-import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION, isEngineer } from '@/sim/battle';
+import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION, isEngineer, SPECIAL_FNS } from '@/sim/battle';
 import { newInvasion, endWave, nextWave, BETWEEN } from '@/sim/waves';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
-import { BattleView, SIDE_COL } from '@/render/battleView';
+import { BattleView, SIDE_COL, SPECIAL_COL } from '@/render/battleView';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -21,7 +21,7 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 const SIDE_NAME = { att: 'Attacker', def: 'Defender' };
 
 /* ================= setup ================= */
-const S = { side: 'att', hqSrc: 'ai', hqSeed: 1, json: '', bSeed: 1 + Math.floor(Math.random() * 9998), pace: 1 };
+const S = { side: 'att', hqSrc: 'ai', hqSeed: 1, hqPers: 'balanced', json: '', bSeed: 1 + Math.floor(Math.random() * 9998), pace: 1 };
 let hq = null, map = null, roster = null, groups = [];
 
 function setSide(side) {
@@ -30,12 +30,19 @@ function setSide(side) {
   $('sAtt').setAttribute('aria-pressed', side === 'att');
   $('sDef').setAttribute('aria-pressed', side === 'def');
   $('sideTxt').textContent = side === 'att'
-    ? 'You start outside the HQ and see only rooms you have entered. Reach the command room and hold it for 60 s before the 15-minute timer runs out. Up to 15 soldiers in 3 types. Every door is locked: your soldiers breach them (a breaching tool is faster and destroys the door).'
-    : 'You know your whole base and see attackers through your soldiers, turrets and cameras. Hold out until the timer runs out, or wipe the attackers out. Up to 15 soldiers in 5 types. Your soldiers pass your own locked doors; attackers must breach them.';
+    ? 'You start outside the HQ and see only rooms you have entered. Reach the command room and hold it for 60 s before the 15-minute timer runs out. Up to 15 soldiers in 3 types. Every door is locked: your soldiers breach them (a breaching tool is faster and destroys the door). Once per wave you can blow a door-sized hole in any wall that is not Reinforced with the breach charge.'
+    : 'You know your whole base and see attackers through your soldiers, turrets and cameras. Hold out until the timer runs out, or wipe the attackers out. Up to 15 soldiers in 5 types. Your soldiers pass your own locked doors; attackers must breach them. While you hold the generator room and the security office, Lockdown seals any door for 30 s, once a minute.';
   roster = newRoster(side, S.bSeed);
   groups = autoGroups(roster);
   loadHQ();
   renderSetup();
+}
+const hqCache = new Map();
+/** The AI's HQ for a seed and personality (best of 3 builds), built once and copied through its layout. */
+function aiHQ(seed, pers) {
+  const k = seed + '|' + pers;
+  if (!hqCache.has(k)) hqCache.set(k, H.exportLayout(H.aiHQ(seed, pers, 3)));
+  return H.importLayout(hqCache.get(k));
 }
 function loadHQ() {
   $('hqJson').hidden = S.hqSrc !== 'json';
@@ -46,8 +53,8 @@ function loadHQ() {
       const cl = H.checklist(hq);
       $('hqMsg').innerHTML = cl.ok ? `<span class="ok">Layout loaded: ${hq.placed.size} blocks.</span>` : '<span class="warn">This layout does not pass the builder checklist.</span>';
     } else {
-      hq = H.aiHQ(S.hqSeed);
-      $('hqMsg').textContent = `Balanced AI build for seed ${S.hqSeed}: ${hq.placed.size} blocks.` + (S.side === 'att' ? ' As the attacker you will only see the outline.' : '');
+      hq = aiHQ(S.hqSeed, S.hqPers);
+      $('hqMsg').textContent = `${H.PERSONALITIES[S.hqPers].n} AI build for seed ${S.hqSeed}: ${hq.placed.size} blocks. ${H.PERSONALITIES[S.hqPers].note}` + (S.side === 'att' ? ' As the attacker you will only see the outline.' : '');
     }
     map = new BattleMap(hq);
   } catch (e) {
@@ -113,7 +120,32 @@ function drawHQPreview() {
     }
   }
   for (const D of M.doors) if (D.gate) c.line(D.p0[0] * 24, D.p0[1] * 24, D.p1[0] * 24, D.p1[1] * 24, { mod: 1, w: 3 });
+  // special rooms (2026-12-06): outlined and named for both sides
+  const special = M.rooms.filter((r) => r.t === 'core' || SPECIAL_FNS.includes(r.fn));
+  g.strokeStyle = hex(SPECIAL_COL);
+  g.lineWidth = 2.2 / s;
+  g.beginPath();
+  for (const r of special) {
+    const own = new Set(r.cells);
+    for (const i of r.cells) {
+      const x = i % M.W, y = Math.floor(i / M.W);
+      for (let dd = 0; dd < 4; dd++) {
+        const j = M.step(i, dd);
+        if (j >= 0 && own.has(j)) continue;
+        const seg = [[x, y, x + 1, y], [x + 1, y, x + 1, y + 1], [x, y + 1, x + 1, y + 1], [x, y, x, y + 1]][dd];
+        g.moveTo(seg[0] * 24, seg[1] * 24); g.lineTo(seg[2] * 24, seg[3] * 24);
+      }
+    }
+  }
+  g.stroke();
   g.restore();
+  g.font = '600 12px Inter, sans-serif';
+  g.textAlign = 'center';
+  for (const r of special) {
+    const [x, y] = P(r.cx, r.cy);
+    g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(r.name, x, y + 4);
+    g.fillStyle = hex(SPECIAL_COL); g.fillText(r.name, x, y + 4);
+  }
   // start markers with the groups placed there
   const opts = startOptions();
   depMarkers = opts.map((o) => { const [x, y] = P(o.x, o.y); return { ...o, sx: x, sy: y }; });
@@ -169,7 +201,7 @@ function handTxt(h) {
 function loadoutHtml(lo) {
   const st = unitStats(lo);
   const L = handTxt(lo.L);
-  return `<div class="d">${esc(BODIES[lo.body].n)}${lo.stealth ? ' + <em>stealth</em>' : ''} · ${esc(ARMOUR[lo.armour].n)} (stops ${esc(DMG_INFO[strongVs(lo.armour)].n)}, weak to ${esc(DMG_INFO[weakVs(lo.armour)].n)})<br>${handTxt(lo.R)}${L ? ' · ' + L : ''} · ${esc(REAR[lo.rear].n)}<br>HP ${st.hp} · speed ${st.speed} · ${st.bestDps} DPS at ${st.bestRange} cells<br>Auto plan: ${esc(autoPlan(lo).name.replace('Auto: ', ''))}</div>`;
+  return `<div class="d">${esc(BODIES[lo.body].n)}${BODIES[lo.body].dr ? ` (takes ${Math.round((1 - BODIES[lo.body].dr) * 100)} % less damage)` : ''}${lo.body === 'engineer' ? ' (hidden cameras, Scan, faster tools)' : ''} · ${esc(ARMOUR[lo.armour].n)} (stops ${esc(DMG_INFO[strongVs(lo.armour)].n)}, weak to ${esc(DMG_INFO[weakVs(lo.armour)].n)})<br>${handTxt(lo.R)}${L ? ' · ' + L : ''} · ${esc(REAR[lo.rear].n)}<br>HP ${st.hp} · speed ${st.speed} · ${st.bestDps} DPS at ${st.bestRange} cells<br>Auto plan: ${esc(autoPlan(lo).name.replace('Auto: ', ''))}</div>`;
 }
 
 function renderSetup() {
@@ -202,6 +234,8 @@ $('sAtt').onclick = () => setSide('att');
 $('sDef').onclick = () => setSide('def');
 document.querySelectorAll('input[name=hqsrc]').forEach((r) => (r.onchange = () => { S.hqSrc = r.value; loadHQ(); renderSetup(); }));
 $('hqSeed').onchange = (e) => { S.hqSeed = Math.max(1, parseInt(e.target.value) || 1); loadHQ(); renderSetup(); };
+$('hqPers').innerHTML = Object.entries(H.PERSONALITIES).map(([k, P]) => `<option value="${k}" title="${esc(P.note)}">${esc(P.n)}</option>`).join('');
+$('hqPers').onchange = (e) => { S.hqPers = e.target.value; loadHQ(); renderSetup(); };
 $('hqJson').oninput = (e) => { S.json = e.target.value; loadHQ(); renderSetup(); };
 $('bSeed').value = S.bSeed;
 $('bSeed').onchange = (e) => { S.bSeed = Math.max(1, parseInt(e.target.value) || 1); roster = newRoster(S.side, S.bSeed); groups = autoGroups(roster); renderSetup(); };
@@ -243,14 +277,14 @@ let inv = null;
 async function startBattle(reuse) {
   const enemy = other(S.side);
   let setup = reuse;
-  closeRadial(); endPick();
+  closeRadial(); endPick(); endAbility();
   if (!setup) {
     const er = newRoster(enemy, S.bSeed + 1);
     aiFill(er);
     const mine = { roster: JSON.parse(JSON.stringify(roster)), groups: JSON.parse(JSON.stringify(groups)) };
     const theirs = { roster: er, groups: autoGroups(er) };
-    setup = { hq: S.hqSrc === 'json' ? H.importLayout(JSON.parse(S.json)) : H.aiHQ(S.hqSeed), seed: S.bSeed, pace: S.pace, att: S.side === 'att' ? mine : theirs, def: S.side === 'def' ? mine : theirs };
-    lastSetup = { side: S.side, hqSrc: S.hqSrc, json: S.json, hqSeed: S.hqSeed, bSeed: S.bSeed, pace: S.pace, roster: JSON.stringify(roster), groups: JSON.stringify(groups) };
+    setup = { hq: S.hqSrc === 'json' ? H.importLayout(JSON.parse(S.json)) : aiHQ(S.hqSeed, S.hqPers), seed: S.bSeed, pace: S.pace, att: S.side === 'att' ? mine : theirs, def: S.side === 'def' ? mine : theirs };
+    lastSetup = { side: S.side, hqSrc: S.hqSrc, json: S.json, hqSeed: S.hqSeed, hqPers: S.hqPers, bSeed: S.bSeed, pace: S.pace, roster: JSON.stringify(roster), groups: JSON.stringify(groups) };
     inv = newInvasion(setup);
   }
   ended = false;
@@ -264,6 +298,7 @@ async function startBattle(reuse) {
   $('battle').hidden = false;
   $('end').style.display = 'none';
   document.documentElement.style.setProperty('--side', S.side === 'att' ? 'var(--att)' : 'var(--def)');
+  document.documentElement.style.setProperty('--enemy', S.side === 'att' ? 'var(--def)' : 'var(--att)');
   $('bSide').textContent = SIDE_NAME[S.side];
   if (view) { view.app.destroy(true, { children: true }); }
   view = new BattleView(B, S.side);
@@ -334,6 +369,7 @@ function renderTop() {
   const show = S.side === 'def' || B.discovered[B.map.coreRoom] || B.capture > 0;
   $('capBar').style.width = (show ? B.capture * 100 : 0) + '%';
   $('capTxt').textContent = show ? Math.round(B.capture * 100) + ' %' : 'not found yet';
+  renderAbility();
 }
 
 const STATE_TXT = { idle: 'idle', moving: 'moving', fighting: 'fighting', channelling: 'working', holding: 'holding', done: 'done', blocked: 'blocked' };
@@ -509,7 +545,7 @@ $('rExit').onclick = () => {
   showEnd();
 };
 function rematch() {
-  Object.assign(S, { side: lastSetup.side, hqSrc: lastSetup.hqSrc, json: lastSetup.json, hqSeed: lastSetup.hqSeed, bSeed: lastSetup.bSeed, pace: lastSetup.pace });
+  Object.assign(S, { side: lastSetup.side, hqSrc: lastSetup.hqSrc, json: lastSetup.json, hqSeed: lastSetup.hqSeed, hqPers: lastSetup.hqPers ?? 'balanced', bSeed: lastSetup.bSeed, pace: lastSetup.pace });
   roster = JSON.parse(lastSetup.roster);
   groups = JSON.parse(lastSetup.groups);
   startBattle();
@@ -523,7 +559,7 @@ function bindStage() {
   const st = $('stage');
   st.addEventListener('contextmenu', (e) => e.preventDefault());
   st.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.tok') || e.target.closest('.radial') || e.target.closest('.stag') || e.target.closest('.end')) return;
+    if (e.target.closest('.tok') || e.target.closest('.radial') || e.target.closest('.stag') || e.target.closest('.etag') || e.target.closest('.end')) return;
     if (e.button !== 0) return;
     st.setPointerCapture(e.pointerId);
     drag = { x: e.clientX, y: e.clientY, vx: view.view.x, vy: view.view.y, moved: false };
@@ -550,7 +586,7 @@ function local(e) { const r = $('stage').getBoundingClientRect(); return { sx: e
 function doorName(di) {
   const D = B.map.doors[di];
   if (!D) return 'door';
-  const nm = (r) => (r < 0 ? 'outside' : S.side === 'def' || B.discovered[r] ? B.map.rooms[r].name : 'unknown room');
+  const nm = (r) => (r < 0 ? 'outside' : S.side === 'def' || B.located(r) ? B.map.rooms[r].name : 'unknown room');
   if (D.gate) return S.side === 'def' || B.discovered[D.a] ? B.map.rooms[D.a].name + ' entrance' : 'an entrance';
   return nm(D.a) + ' / ' + nm(D.b);
 }
@@ -586,7 +622,14 @@ function pickAt(e) {
   const roomVis = room >= 0 && (S.side === 'def' || B.knownShape[room]);
   return { p, unit, room: roomVis ? room : -1, sx, sy };
 }
+const SPECIAL_TXT = {
+  core: 'hold it for 60 s to take the HQ',
+  generator: 'power; attackers can install anti-warp here; Lockdown needs it in defender hands',
+  security: 'attackers can reprogram the defences here; Lockdown needs it in defender hands',
+  lifesupport: 'attackers can wreck it so wounded defenders stop recovering between waves',
+};
 function hover(e) {
+  if (ab) { abilityHover(e); return; }
   const h = pickAt(e);
   view.hoverRoom = pick ? (pick.nbrs.includes(h.room) ? h.room : -1) : h.room;
   if (pick) {
@@ -604,7 +647,8 @@ function hover(e) {
     html = `<b style="color:${mine && g ? g.color : hex(SIDE_COL[u.side])}">${mine && g ? esc(g.name) : u.kind === 'soldier' ? 'Enemy soldier' : esc(u.name)}</b> · ${Math.ceil(u.hp)} HP${u.kind === 'soldier' ? `<br>${esc(BODIES[u.lo.body].n)} · ${esc(ARMOUR[u.lo.armour].n)}<br>${handTxt(u.lo.R)}${u.lo.L.kind !== 'both' ? ' · ' + handTxt(u.lo.L) : ''}` : ''}`;
   } else if (h.room >= 0) {
     const r = B.map.rooms[h.room];
-    html = S.side === 'def' || B.discovered[r.idx] ? `<b>${esc(r.name)}</b>${r.mods.length ? ' · ' + r.mods.map((m) => esc(H.MODS[m].n)).join(', ') : ''}` : '<b>Undiscovered room</b>';
+    const special = B.isSpecial(r.idx) ? `<br><span style="color:${hex(SPECIAL_COL)}">Special room: ${esc(SPECIAL_TXT[r.t === 'core' ? 'core' : r.fn] ?? '')}</span>` : '';
+    html = S.side === 'def' || B.discovered[r.idx] ? `<b>${esc(r.name)}</b>${r.mods.length ? ' · ' + r.mods.map((m) => esc(H.MODS[m].n)).join(', ') : ''}${special}` : B.isSpecial(r.idx) ? `<b>${esc(r.name)}</b> · not entered yet${special}` : '<b>Undiscovered room</b>';
   }
   if (!html) { tip.style.display = 'none'; return; }
   tip.innerHTML = html;
@@ -614,6 +658,7 @@ function hover(e) {
   tip.style.top = h.sy + 14 + 'px';
 }
 function click(e) {
+  if (ab) { abilityClick(e); return; }
   const h = pickAt(e);
   if (pick) {
     if (pick.nbrs.includes(h.room)) { B.issue(pick.gid, { kind: 'setup', room: pick.room, from: h.room }, pick.shift); renderGroups(true); }
@@ -657,6 +702,7 @@ function updateMarks() {
     if (ct.textContent !== txt) ct.textContent = txt;
   }
   renderTags();
+  renderScanTags();
   placeMarks();
 }
 function placeMarks() {
@@ -684,6 +730,11 @@ function placeMarks() {
     if (doors.length) { const D = B.map.doors[doors[0]]; const mx = (D.p0[0] + D.p1[0]) / 2, my = (D.p0[1] + D.p1[1]) / 2; x += (mx - x) * 0.45; y += (my - y) * 0.45; }
     el.style.transform = `translate(${(v.x + x * C).toFixed(1)}px,${(v.y + y * C + k * 22).toFixed(1)}px) translate(-50%,-50%)`;
   }
+  for (const el of $('etags').children) {
+    const R = B.map.rooms[+el.dataset.room];
+    if (!R) continue;
+    el.style.transform = `translate(${(v.x + R.cx * C).toFixed(1)}px,${(v.y + R.cy * C - 30 + +el.dataset.k * 22).toFixed(1)}px) translate(-50%,-50%)`;
+  }
   if (radial) placeRadial();
 }
 /** What dropping a group's icon at this point would order. */
@@ -693,6 +744,9 @@ function dropOrder(g, e) {
   // a "Setting up against" tag: join that set-up (2026-12-06)
   const tag = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.classList?.contains('stag'));
   if (tag) { const room = +tag.dataset.room, from = +tag.dataset.from; return { o: { kind: 'setup', room, from }, txt: `Set up the same way: in ${roomName(room)} against ${from < 0 ? 'the entrance' : roomName(from)}`, tag }; }
+  // an enemy group tag from a scan (2026-12-06): attack that group
+  const et = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.classList?.contains('etag'));
+  if (et) return { o: { kind: 'attack', group: +et.dataset.g }, txt: `Attack the enemy group scanned in ${roomName(+et.dataset.room)}`, tag: et };
   if (h.unit && h.unit.side !== S.side && h.unit.group >= 0) return { o: { kind: 'attack', group: h.unit.group }, txt: 'Attack this enemy group' };
   const door = doorAt(h.p);
   if (door >= 0) return { o: { kind: 'breach', door }, txt: 'Breach this door (' + doorName(door) + ')', door };
@@ -737,7 +791,7 @@ function bindTokens() {
     view.hoverDoor = d && d.door !== undefined ? d.door : -1;
     const tip = $('droptip');
     tip.textContent = d ? d.txt + (e.shiftKey && !d.radial ? ' (queued)' : '') : (S.side === 'att' ? 'Drop on a room, a door to breach it, an enemy, or outside to retreat' : 'Drop on a room, an enemy, or outside');
-    document.querySelectorAll('.stag').forEach((el) => el.classList.toggle('hot', !!d && d.tag === el));
+    document.querySelectorAll('.stag,.etag').forEach((el) => el.classList.toggle('hot', !!d && d.tag === el));
     tip.style.display = 'block';
     const tw = tip.offsetWidth, sw = host.clientWidth;
     tip.style.transform = `translate(${sx + 14 + tw > sw ? sx - 14 - tw : sx + 14}px,${sy + 16}px)`;
@@ -754,7 +808,7 @@ function bindTokens() {
     const g = B.groups[d.gid];
     if (!d.moved) { selectGroup(d.gid); return; }
     const o = e.type === 'pointerup' ? dropOrder(g, e) : null;
-    document.querySelectorAll('.stag.hot').forEach((el) => el.classList.remove('hot'));
+    document.querySelectorAll('.stag.hot,.etag.hot').forEach((el) => el.classList.remove('hot'));
     if (o && o.radial !== undefined) { const { sx, sy } = local(e); openRadial(g, o.radial, sx, sy); }
     else if (o) { B.issue(g.id, o.o, e.shiftKey); renderGroups(true); }
     placeMarks();
@@ -767,7 +821,7 @@ function bindTokens() {
    Buttons spread evenly round a circle, symmetric about the vertical axis whatever their number:
    an odd count puts one at the top, an even count pairs them left and right. */
 let radial = null, pick = null;
-const roomName = (r) => (r < 0 ? 'outside' : S.side === 'def' || B.discovered[r] ? B.map.rooms[r].name : 'unknown room');
+const roomName = (r) => (r < 0 ? 'outside' : S.side === 'def' || B.located(r) ? B.map.rooms[r].name : 'unknown room');
 function setupNbrs(g, room) {
   const R = B.map.rooms[room];
   return R.nbrs.filter((n) => B.setupDoors(room, n).length && (S.side === 'def' || B.knownShape[n]));
@@ -786,7 +840,8 @@ function radialItems(g, room) {
       label = eng ? 'Hidden camera' : 'Set up camera';
       title = eng ? 'Your engineer hides it: it cannot be destroyed or seen by the attackers, but takes twice as long (12 s)' : 'Shows every enemy in this room until the attackers destroy it (6 s)';
     }
-    if (k === 'reprogram') title = 'Repairs every turret and turns it on the defenders, cameras feed you, locks answer to you: the defenders have to force doors (24 s, 12 s with a hacking kit)';
+    if (k === 'reprogram') title = 'Repairs every turret and turns it on the defenders, cameras feed you, locks answer to you: the defenders have to force doors, and Lockdown stops working (24 s)';
+    if (k === 'scan') title = 'An engineer scans for 8 s, visible to the enemy meanwhile; then enemy groups in the neighbouring rooms show as tags for 20 s. Drop a group on a tag to attack it.';
     if (k === 'antiwarp') title = 'Stops the global timer while the device stands (30 s). Removed when this wave ends.';
     if (k === 'wreck') title = 'Wounded defenders can no longer recover between waves (15 s)';
     if (k === 'restore') title = 'Turrets, cameras and locks answer to the defenders again (12 s)';
@@ -848,7 +903,7 @@ function endPick() {
   const bar = $('pickbar');
   if (bar) bar.style.display = 'none';
 }
-addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeRadial(); endPick(); } });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeRadial(); endPick(); endAbility(); } });
 $('stage').addEventListener('pointerdown', (e) => { if (radial && !e.target.closest('.radial')) closeRadial(); }, true);
 /** "Setting up against: …" tags, one per room and direction, with the colours of the groups in it. */
 let tagSig = '';
@@ -870,6 +925,125 @@ function renderTags() {
   tagSig = sig;
   host.innerHTML = tags.map((t) => `<div class="stag" data-room="${t.room}" data-from="${t.from}" data-k="${t.k}" title="Drop another group's icon here to set it up the same way">${t.cols.map((c) => `<i style="--c:${c}"></i>`).join('')}Setting up against: ${esc(t.from < 0 ? 'the entrance' : roomName(t.from))}</div>`).join('');
 }
+
+/** Enemy group tags from engineer scans (2026-12-06): drop a group on one to attack that group. */
+let etagSig = '';
+function renderScanTags() {
+  const host = $('etags');
+  const perRoom = new Map();
+  const tags = replay ? [] : [...B.scanTags[S.side]].map(([g, t]) => { const k = perRoom.get(t.room) ?? 0; perRoom.set(t.room, k + 1); return { g, room: t.room, n: t.n, k }; });
+  const sig = JSON.stringify(tags);
+  if (sig === etagSig) return;
+  etagSig = sig;
+  host.innerHTML = tags.map((t) => `<div class="etag" data-g="${t.g}" data-room="${t.room}" data-k="${t.k}" title="Scanned enemy group: drop one of your groups here to attack it">◎ Enemy group · ${t.n} soldier${t.n === 1 ? '' : 's'}</div>`).join('');
+}
+
+/* ---------- global abilities (2026-12-06): defender Lockdown, attacker breach charge ----------
+   The top-bar button starts a pick: a door to seal, or a wall section to blow. Esc cancels. */
+let ab = null;
+function abilityState() {
+  if (S.side === 'def') {
+    const st = B.lockdownState();
+    if (st.ok) return { ok: true, label: 'Lockdown: ready', title: 'Seal any door for 30 s: it cannot be opened or breached, even if it was open. Once a minute, while you hold the generator room and the security office.' };
+    return { ok: false, label: st.wait > 0 ? `Lockdown ${fmt(st.wait)}` : 'Lockdown: off', title: 'Lockdown unavailable: ' + st.reason };
+  }
+  if (B.chargeUsed) return { ok: false, label: 'Breach charge: used', title: 'One breach charge per wave' };
+  return { ok: true, label: 'Breach charge (1)', title: 'Blow a door-sized hole in any wall you know of, except Reinforced walls: a permanent opening, also in later waves. One per wave.' };
+}
+function renderAbility() {
+  const btn = $('abil');
+  const st = replay ? { ok: false, label: S.side === 'def' ? 'Lockdown' : 'Breach charge', title: 'Not in replays' } : abilityState();
+  if (btn.textContent !== st.label) btn.textContent = st.label;
+  btn.title = st.title;
+  btn.disabled = !st.ok;
+  btn.setAttribute('aria-pressed', String(!!ab));
+  if (ab && !st.ok) endAbility();
+}
+function startAbility() {
+  if (!abilityState().ok) return;
+  if (ab) { endAbility(); return; }
+  closeRadial(); endPick();
+  ab = { kind: S.side === 'def' ? 'lockdown' : 'charge' };
+  view.lockPick = ab.kind === 'lockdown';
+  const bar = $('pickbar');
+  bar.style.setProperty('--gc', S.side === 'def' ? '#3fe0b0' : '#ff6b57');
+  bar.innerHTML = ab.kind === 'lockdown' ? '<b>Lockdown</b>: click a door to seal it for 30 s · Esc cancels' : '<b>Breach charge</b>: click a wall section to blow it open (not Reinforced walls) · Esc cancels';
+  bar.style.display = 'block';
+  renderAbility();
+}
+function endAbility() {
+  if (!ab) return;
+  ab = null;
+  if (view) { view.lockPick = false; view.chargePick = null; view.hoverDoor = -1; }
+  const bar = $('pickbar');
+  if (bar && !pick) bar.style.display = 'none';
+  $('tip').style.display = 'none';
+  if (B) renderAbility();
+}
+/** Any door the defenders could seal, near the point. */
+function lockDoorAt(p) {
+  let best = -1, bd = 0.85;
+  for (const D of B.map.doors) {
+    if (D.hole || D.state === 'destroyed') continue;
+    const [x0, y0] = D.p0, [x1, y1] = D.p1;
+    const L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - x0) * (x1 - x0) + (p.y - y0) * (y1 - y0)) / L2));
+    const d = Math.hypot(p.x - (x0 + t * (x1 - x0)), p.y - (y0 + t * (y1 - y0)));
+    if (d < bd) { bd = d; best = D.idx; }
+  }
+  return best;
+}
+/** The wall section nearest the point: the closest wall edge of the cell under it. */
+function wallNear(p) {
+  const M = B.map;
+  const c = M.cellAt(p.x, p.y);
+  if (c < 0) return null;
+  const fx = p.x - Math.floor(p.x), fy = p.y - Math.floor(p.y);
+  const ds = [fy, 1 - fx, 1 - fy, fx];
+  const order = [0, 1, 2, 3].sort((a, b) => ds[a] - ds[b]);
+  for (const d of order) {
+    if (ds[d] > 0.45) break;
+    if (M.edge[c * 4 + d] !== 1) continue;
+    const w = M.wallAt(c, d);
+    if (w) return { cell: c, dir: d, w, ok: B.canCharge(c, d) };
+    const j = M.step(c, d);
+    const ra = M.room[c], rb = j >= 0 ? M.room[j] : -1;
+    if (ra < 0 && rb < 0) continue;
+    return { cell: c, dir: d, w: null, ok: false };
+  }
+  return null;
+}
+function abilityHover(e) {
+  const h = pickAt(e);
+  const tip = $('tip');
+  let txt = '';
+  if (ab.kind === 'lockdown') {
+    const di = lockDoorAt(h.p);
+    view.hoverDoor = di;
+    if (di >= 0) txt = `Seal <b>${esc(doorName(di))}</b> for 30 s`;
+  } else {
+    const wn = wallNear(h.p);
+    view.chargePick = wn && wn.w ? { cells: wn.w.cells, d: wn.w.d, ok: wn.ok } : null;
+    if (wn) {
+      const M = B.map, rb = M.step(wn.cell, wn.dir) >= 0 ? M.room[M.step(wn.cell, wn.dir)] : -1;
+      const reinf = [M.room[wn.cell], rb].some((r) => r >= 0 && M.rooms[r].mods.includes('reinforced'));
+      txt = wn.ok ? 'Blow this wall open' : reinf ? 'Reinforced: a charge cannot breach it' : wn.w ? 'You do not know what is behind this wall yet' : 'Too short, or next to an opening: pick another section';
+    }
+  }
+  if (!txt) { tip.style.display = 'none'; return; }
+  tip.innerHTML = txt;
+  tip.style.display = 'block';
+  tip.style.left = h.sx + 14 + 'px';
+  tip.style.top = h.sy + 14 + 'px';
+}
+function abilityClick(e) {
+  const h = pickAt(e);
+  let done = false;
+  if (ab.kind === 'lockdown') { const di = lockDoorAt(h.p); if (di >= 0) done = B.ability({ kind: 'lockdown', door: di }); }
+  else { const wn = wallNear(h.p); if (wn && wn.ok) done = B.ability({ kind: 'charge', cell: wn.cell, dir: wn.dir }); }
+  if (done) endAbility();
+}
+$('abil').onclick = () => startAbility();
 
 // version stamp: app and simulation must match (a stale cache or local checkout can mix them)
 {

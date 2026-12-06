@@ -15,7 +15,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-u
 h1,h2,h3{font-family:'Chakra Petch',system-ui,sans-serif;font-weight:600;margin:0;line-height:1.15}
 button,input,select,textarea{font:inherit;color:inherit}
 [hidden]{display:none!important}
-#battle.replaying .marks,#battle.replaying .stags,#battle.replaying .radial,#battle.replaying .gcard .acts,#battle.replaying #quit{display:none!important}
+#battle.replaying .marks,#battle.replaying .stags,#battle.replaying .radial,#battle.replaying .gcard .acts,#battle.replaying #quit,#battle.replaying #abil,#battle.replaying .etag{display:none!important}
 .btn{color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:36px;padding:0 12px;cursor:pointer}
 .btn:hover{color:var(--ink);border-color:#2d454d}
 .btn[aria-pressed=true]{color:#03140f;background:var(--side);border-color:var(--side)}
@@ -114,6 +114,11 @@ table.groups input[type=text]{width:100%}
 .stag{position:absolute;left:0;top:0;pointer-events:auto;display:flex;gap:5px;align-items:center;padding:2px 7px;border-radius:5px;border:1px dashed #fff9;background:rgba(6,10,13,.78);color:#fff;font:500 11px Inter,sans-serif;white-space:nowrap;text-shadow:0 1px 2px #000}
 .stag i{width:8px;height:8px;border-radius:50%;background:var(--c);display:inline-block}
 .stag.hot{border-style:solid;border-color:#ffd166;background:rgba(40,30,6,.9)}
+.etag{position:absolute;left:0;top:0;pointer-events:auto;padding:2px 7px;border-radius:5px;border:1.5px dashed var(--enemy,#ff6b57);background:rgba(20,6,6,.82);color:#fff;font:500 11px Inter,sans-serif;white-space:nowrap;text-shadow:0 1px 2px #000}
+.etag.hot{border-style:solid;border-color:#ffd166;background:rgba(40,30,6,.9)}
+.abil{border-color:var(--side)!important;color:var(--side)!important;font-weight:600}
+.abil[aria-pressed=true]{background:var(--side)!important;color:#060a0d!important}
+.abil:disabled{opacity:.5;border-color:var(--line)!important;color:var(--mute)!important;cursor:default}
 .pickbar{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:12;background:rgba(6,10,13,.95);border:1.5px solid var(--gc,#ffd166);border-radius:8px;padding:6px 12px;font-size:13px;color:#fff;display:none;max-width:90%}
 .hqst{display:flex;gap:6px;flex-wrap:wrap}
 .hqst span{font:500 12px Inter,sans-serif;padding:2px 7px;border-radius:5px;border:1px solid var(--line);color:var(--ink)}
@@ -154,7 +159,7 @@ table.groups input[type=text]{width:100%}
   <section class="sec">
     <h2>The HQ</h2>
     <div class="row">
-      <label><input type="radio" name="hqsrc" value="ai" checked> Built by the AI (Balanced) from seed <input type="number" id="hqSeed" min="1" value="1"></label>
+      <label><input type="radio" name="hqsrc" value="ai" checked> Built by the AI: <select id="hqPers" aria-label="Builder personality"></select> from seed <input type="number" id="hqSeed" min="1" value="1"></label>
       <label><input type="radio" name="hqsrc" value="json"> From the HQ builder (paste the confirmed layout)</label>
     </div>
     <textarea id="hqJson" placeholder="Paste the layout from the HQ builder's Confirm HQ panel" hidden></textarea>
@@ -190,6 +195,7 @@ table.groups input[type=text]{width:100%}
     <span class="badge" id="wave" style="background:var(--w)">Wave 1</span>
     <span class="timer" id="timer" title="Global timer: time until defender reinforcements arrive. It keeps running across waves.">15:00</span>
     <span class="hqst" id="hqst"></span>
+    <button class="btn sm abil" id="abil" aria-pressed="false"></button>
     <span class="cap">Command room <span class="bar"><i id="capBar"></i></span><span id="capTxt">0 %</span></span>
     <div class="grp" role="group" aria-label="Speed"><button class="btn sm" data-sp="0" title="Pause (Space): a development crutch">❚❚</button><button class="btn sm" data-sp="0.5">½×</button><button class="btn sm" data-sp="1" aria-pressed="true">1×</button><button class="btn sm" data-sp="2">2×</button><button class="btn sm" data-sp="4">4×</button></div>
     <div class="grp" id="rbar" hidden><span class="badge" style="background:var(--w)">Replay</span><input type="range" id="rSeek" min="0" max="1" value="0" step="1" aria-label="Replay position" style="width:220px"><span class="mute" id="rTime" style="font-size:13px;font-variant-numeric:tabular-nums"></span><label class="mute" style="font-size:13px"><input type="checkbox" id="rAll" checked> Show everything</label><button class="btn sm" id="rExit">Exit replay</button></div>
@@ -200,10 +206,11 @@ table.groups input[type=text]{width:100%}
     <div class="stage" id="stage">
       <div class="tip" id="tip"></div>
       <div class="stags" id="stags" aria-label="Set-ups"></div>
+      <div class="stags" id="etags" aria-label="Scanned enemy groups"></div>
       <div class="marks" id="marks" aria-label="Orders"></div>
       <div class="radial" id="radial" hidden></div>
       <div class="pickbar" id="pickbar" role="status"></div>
-      <div class="hint" id="hint"><b>Drag a group icon</b> to a room to move · onto its <b>own room</b> for the action circle (set up, cameras, room actions) · onto a <b>Setting up</b> tag to join it · onto an enemy to attack · outside to retreat · <b>Shift</b> queues · <b>Space</b>: pause</div>
+      <div class="hint" id="hint"><b>Drag a group icon</b> to a room to move · onto its <b>own room</b> for the action circle (set up, cameras, room actions) · onto a <b>Setting up</b> tag to join it · onto an enemy or a scanned <b>Enemy group</b> tag to attack · top-bar button: <b>Lockdown</b> (defenders) or <b>Breach charge</b> (attackers) · outside to retreat · <b>Shift</b> queues · <b>Space</b>: pause</div>
       <div class="end" id="end"><div class="box" id="endBox"></div></div>
     </div>
     <aside id="side"><div id="insp" class="insp"></div><div id="log" aria-live="polite"></div></aside>

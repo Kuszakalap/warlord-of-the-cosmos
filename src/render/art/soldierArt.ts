@@ -18,22 +18,6 @@ interface BodyArt {
 }
 export const BODY_ART: Record<BodyKey, BodyArt> = {
   light: { hull: ell(9, 5), R: [8, -1], rear: 4, post: (c) => c.circ(0, -0.5, 3.8, { fill: 0.35 }) },
-  armoured: {
-    hull: [
-      [-10, -3],
-      [10, -3],
-      [11, 3.5],
-      [-11, 3.5],
-    ],
-    R: [11, -1],
-    rear: 5,
-    post: (c) => {
-      c.circ(10, -0.5, 3.4, { fill: 0.25 });
-      c.circ(-10, -0.5, 3.4, { fill: 0.25 });
-      c.circ(0, -1, 4, { fill: 0.35 });
-      c.line(-2.4, -3.3, 2.4, -3.3, { w: 1.2 });
-    },
-  },
   heavy: {
     hull: [
       [-8, -7],
@@ -48,47 +32,6 @@ export const BODY_ART: Record<BodyKey, BodyArt> = {
     post: (c) => {
       c.rect(0, -2, 7, 7, { fill: 0.35 });
       c.line(-2.5, -4.6, 2.5, -4.6, { w: 1.3 });
-    },
-  },
-  synth: {
-    hull: [
-      [0, -6],
-      [10, -2],
-      [9, 4],
-      [0, 6],
-      [-9, 4],
-      [-10, -2],
-    ],
-    R: [10, -1],
-    rear: 6,
-    post: (c) => {
-      c.circ(0, -1, 3.2, { fill: 0.2 });
-      c.dot(0, -3, 0.9);
-    },
-  },
-  infiltrator: {
-    hull: [
-      [0, -5.5],
-      [6, -3],
-      [8, 1],
-      [5, 4],
-      [-5, 4],
-      [-8, 1],
-      [-6, -3],
-    ],
-    R: [7.5, -1],
-    rear: 4,
-    post: (c) => {
-      c.poly(
-        [
-          [0, -4.6],
-          [2.6, -1],
-          [0, 1.2],
-          [-2.6, -1],
-        ],
-        { fill: 0.35 },
-      );
-      c.line(-1.5, -1.6, 1.5, -1.6, { w: 0.8 });
     },
   },
   engineer: {
@@ -131,30 +74,40 @@ function along(hull: Pt[], sc: number, step: number): [number, number, number, n
 }
 const hullR = (h: Pt[]) => Math.max(...h.map(([x, y]) => Math.hypot(x, y)));
 
-/** Armour outline: texture = what it stops; colour = variant (D66). */
-export function drawArmour(c: Canvas, hull: Pt[], a: ArmourKey): void {
+/**
+ * Armour outline: texture = what it stops; colour = variant (D66).
+ * `bold` (battle map, 2026-12-06): drawn further out and about twice as thick, so it reads at map zoom.
+ */
+export function drawArmour(c: Canvas, hull: Pt[], a: ArmourKey, bold = false): void {
   const s = strongVs(a);
   const R = hullR(hull);
   const col = ARMOUR_COL[ARMOUR[a].set];
+  const k = bold ? 2.2 : 1;
+  const sc = bold ? 1.38 : 1.2;
   if (s === 'kinetic') {
-    c.push(0, 0, 0, 1.2, 1.2);
-    c.poly(hull, { w: 1.05, col });
+    c.push(0, 0, 0, sc, sc);
+    c.poly(hull, { w: 1.05 * k, col });
     c.pop();
+    if (bold) {
+      c.push(0, 0, 0, sc + 0.22, sc + 0.22);
+      c.poly(hull, { w: 1.05 * k * 0.6, col });
+      c.pop();
+    }
   } else if (s === 'laser') {
-    for (const [x, y, nx, ny] of along(hull, 1.2, R * 0.34)) {
-      const L = 0.9;
-      c.line(x - nx * L, y - ny * L, x + nx * L, y + ny * L, { w: 0.85, col });
-      c.line(x + ny * L, y - nx * L, x - ny * L, y + nx * L, { w: 0.85, col });
+    for (const [x, y, nx, ny] of along(hull, sc, R * (bold ? 0.5 : 0.34))) {
+      const L = 0.9 * (bold ? 1.8 : 1);
+      c.line(x - nx * L, y - ny * L, x + nx * L, y + ny * L, { w: 0.85 * k * 0.8, col });
+      c.line(x + ny * L, y - nx * L, x - ny * L, y + nx * L, { w: 0.85 * k * 0.8, col });
     }
   } else if (s === 'plasma') {
-    c.push(0, 0, 0, 1.2, 1.2);
-    c.poly(hull, { w: 1.35, dash: [3, 1.7], col });
+    c.push(0, 0, 0, sc, sc);
+    c.poly(hull, { w: 1.35 * k, dash: bold ? [4, 2.4] : [3, 1.7], col });
     c.pop();
   } else if (s === 'ion') {
-    for (const [x, y] of along(hull, 1.2, 2.3)) c.dot(x, y, 0.62, { col });
+    for (const [x, y] of along(hull, sc, bold ? 3.2 : 2.3)) c.dot(x, y, 0.62 * (bold ? 1.9 : 1), { col });
   } else {
-    c.arc(0, 0, R * 1.18, -PI / 2 - 1.05, -PI / 2 + 1.05, { w: 1.5, col });
-    c.arc(0, 0, R * 1.32, -PI / 2 - 0.7, -PI / 2 + 0.7, { w: 0.8, dim: 1, col });
+    c.arc(0, 0, R * (bold ? 1.3 : 1.18), -PI / 2 - 1.05, -PI / 2 + 1.05, { w: 1.5 * k, col });
+    c.arc(0, 0, R * (bold ? 1.52 : 1.32), -PI / 2 - 0.7, -PI / 2 + 0.7, { w: 0.8 * k, dim: bold ? 0 : 1, col });
   }
 }
 
@@ -261,96 +214,19 @@ export const TOOL_ART: Record<ToolKey, (c: Canvas) => void> = {
     c.line(-1.3, -6, 1.3, -7, { w: 0.6 });
     c.line(-0.8, -8, 0.8, -8.8, { w: 0.6 });
   },
-  scanner: (c) => {
-    c.rect(0, -2, 3, 4, { fill: 0.35 });
-    c.arc(0, -3, 4, -PI / 2 - 0.6, -PI / 2 + 0.6, { w: 0.8 });
-    c.arc(0, -3, 7, -PI / 2 - 0.5, -PI / 2 + 0.5, { w: 0.6, dim: 1 });
-  },
-  hacker: (c) => {
-    c.rect(0, -2.5, 5, 3.6, { fill: 0.3 });
-    c.rect(0, -2.5, 3.4, 2, { w: 0.6 });
-    c.line(1.8, -4.3, 2.8, -8, { w: 0.7 });
-    c.dot(2.8, -8.3, 0.75);
-  },
   medkit: (c) => {
     c.rect(0, -3, 6, 5, { fill: 0.2 });
     c.line(-1.6, -3, 1.6, -3);
     c.line(0, -4.6, 0, -1.4);
   },
-  repair: (c) => {
-    c.rect(0, -2, 2.6, 6, { fill: 0.3 });
-    c.line(0, -5, 0, -9, { w: 1.2 });
-    c.arc(0, -10.6, 1.9, -PI * 1.15, PI * 0.15, { w: 1.1 });
-  },
 };
 export const REAR_ART: Record<RearKey, (c: Canvas, y: number) => void> = {
-  jetpack: (c, y) => {
-    for (const k of [1, -1]) {
-      c.rect(k * 3.4, y + 2.5, 3.6, 7, { fill: 0.3 });
-      c.line(k * 3.4, y + 6.5, k * 3.4, y + 11, { dim: 1, w: 1.3 });
-    }
-  },
-  exo: (c, y) => {
-    for (const k of [1, -1]) {
-      c.poly(
-        [
-          [k * 7, -6],
-          [k * 13, -2],
-          [k * 12, y + 3],
-          [k * 7, y + 9],
-        ],
-        { w: 0.9 },
-        false,
-      );
-      c.dot(k * 13, -2, 1.1);
-      c.dot(k * 12, y + 3, 1.1);
-    }
-    c.line(0, -4, 0, y + 5, { w: 0.9 });
-    c.line(-3, y + 1, 3, y + 1, { w: 0.8 });
-  },
-  comms: (c, y) => {
-    c.rect(0, y + 2.5, 7, 5, { fill: 0.3 });
-    c.line(2.5, y + 1, 6.5, y + 12, { w: 0.8 });
-    c.dot(6.5, y + 12, 1.1);
-  },
-  drone: (c, y) => {
-    c.rect(0, y + 2, 6, 3.2, { fill: 0.3 });
-    const by = y + 11;
-    c.circ(0, by, 2.2, { fill: 0.3 });
-    for (const [a, b] of [
-      [-3, -3],
-      [3, -3],
-      [-3, 3],
-      [3, 3],
-    ] as const)
-      c.circ(a, by + b, 1.2, { w: 0.6 });
-  },
+  none: () => {},
   shieldgen: (c, y) => {
     c.rect(0, y + 2.6, 6.4, 3.6, { fill: 0.3 });
     c.circ(0, y + 3, 2, { fill: 0.45 });
     c.arc(0, y + 3, 5, PI * 0.15, PI * 0.85, { w: 0.7, dash: [1.4, 1.2] });
     c.arc(0, y + 3, 7, PI * 0.25, PI * 0.75, { w: 0.5, dim: 1 });
-  },
-  rebreather: (c, y) => {
-    for (const k of [1, -1]) c.rect(k * 2.6, y + 3, 2.8, 6, { fill: 0.3 });
-    c.poly(
-      [
-        [2.6, y],
-        [4.4, -1.5],
-        [2, -3.4],
-      ],
-      { w: 0.6 },
-      false,
-    );
-    c.poly(
-      [
-        [-2.6, y],
-        [-4.4, -1.5],
-        [-2, -3.4],
-      ],
-      { w: 0.6 },
-      false,
-    );
   },
   medpack: (c, y) => {
     c.rect(0, y + 2.8, 7, 4.6, { fill: 0.25 });
@@ -420,16 +296,13 @@ function hand(c: Canvas, [sx, sy]: Pt, h: Hand, side: number, active: boolean): 
  * Draws a soldier facing up.
  * @param active which hand's weapon is in use (D67); the other weapon is drawn dimmer. Omit for charts.
  */
-export function drawSoldier(c: Canvas, u: Loadout, active?: 'R' | 'L'): void {
+export function drawSoldier(c: Canvas, u: Loadout, active?: 'R' | 'L', boldArmour = false): void {
   const b = BODY_ART[u.body];
   const keep = c.alpha;
-  if (u.stealth) c.alpha *= 0.6;
   REAR_ART[u.rear](c, b.rear);
-  if (u.stealth) c.dash = [5, 3];
   c.poly(b.hull, { fill: 0.18 });
-  c.dash = null;
   b.post(c);
-  drawArmour(c, b.hull, u.armour);
+  drawArmour(c, b.hull, u.armour, boldArmour);
   if (u.L.kind === 'both') {
     const [sx, sy] = b.R;
     c.line(sx, sy, 2.4, -8, { w: 1.4 });

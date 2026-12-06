@@ -38,15 +38,15 @@ describe('unit model (spec/03)', () => {
     expect(ttk('rifle', 'ion', 'mesh', 130, 14)).toBeCloseTo(27.3, 1);
   });
 
-  it('generation is seeded and only puts two-handed weapons in one arm on heavy suits or exoskeletons', () => {
+  it('generation is seeded and only puts two-handed weapons in one arm on heavy suits', () => {
     const a = genUnit(rng(77));
     const b = genUnit(rng(77));
     expect(a).toEqual(b);
     const r = rng(5);
     for (let i = 0; i < 2000; i++) {
       const u = genUnit(r);
-      if (FORMS[u.R.k].hands === 2 && u.L.kind !== 'both') expect(u.body === 'heavy' || u.rear === 'exo').toBe(true);
-      if (u.L.kind === 'form') expect(FORMS[u.L.k].hands === 1 || u.body === 'heavy' || u.rear === 'exo').toBe(true);
+      if (FORMS[u.R.k].hands === 2 && u.L.kind !== 'both') expect(u.body === 'heavy').toBe(true);
+      if (u.L.kind === 'form') expect(FORMS[u.L.k].hands === 1 || u.body === 'heavy').toBe(true);
     }
   });
 });

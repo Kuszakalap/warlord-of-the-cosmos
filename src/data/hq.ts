@@ -694,9 +694,102 @@ export interface AIBuild {
   dealt: Block[];
   rerollsUsed: number;
 }
-export function aiBuild(seed: number): AIBuild {
+/* ---------- AI builder personalities (D27; Balanced only until 2026-12-06, now all six, `spec/05` §4.6) ---------- */
+export type PersonalityKey = 'balanced' | 'fortress' | 'labyrinth' | 'bunker' | 'ambusher' | 'engineer';
+export interface Personality {
+  n: string;
+  note: string;
+  /** Preferred door distance from the entries per role: [target, weight]. */
+  want: Partial<Record<Role, [number, number]>>;
+  /** Special rooms (command room, network rooms): per door of depth, per wall shared with the HQ, per wall left outside. */
+  deep: number;
+  enclose: number;
+  exposed: number;
+  /** Other rooms: bonus per wall they share with a special room (walling it in). */
+  wrap: number;
+  /** Network rooms close to the command room (negative: spread out). */
+  cluster: number;
+  /** Stay compact: penalty per cell from the footprint's centre. */
+  compact: number;
+  /** Utility and defensive rooms opening onto corridors (side rooms for flanking). */
+  sideRooms: number;
+  /** Close every optional door it can afterwards (chokepoints, longer routes). */
+  closeDoors: boolean;
+  /** Workshop next to the network rooms. */
+  workshop: number;
+}
+export const PERSONALITIES: Record<PersonalityKey, Personality> = {
+  balanced: { n: 'Balanced', note: 'Special rooms deep and walled in by other rooms; defences behind the entries.', want: { def: [1.5, 2], pass: [2, 1], util: [3, 1] }, deep: 1.5, enclose: 0.5, exposed: 0.4, wrap: 0.6, cluster: 1, compact: 0.03, sideRooms: 0, closeDoors: false, workshop: 0 },
+  fortress: { n: 'Fortress', note: 'Defensive rooms right behind the entries and on every route; optional doors closed into chokepoints.', want: { def: [1, 3], pass: [2, 1], util: [3, 1] }, deep: 1.2, enclose: 0.4, exposed: 0.35, wrap: 0.5, cluster: 1, compact: 0.03, sideRooms: 0, closeDoors: true, workshop: 0 },
+  labyrinth: { n: 'Labyrinth', note: 'Long winding routes, the command room as deep as it gets, special rooms spread out; optional doors closed.', want: { pass: [4, 1.5], def: [2, 1], util: [3, 0.5] }, deep: 2.5, enclose: 0.3, exposed: 0.3, wrap: 0.3, cluster: -0.6, compact: 0, sideRooms: 0, closeDoors: true, workshop: 0 },
+  bunker: { n: 'Bunker', note: 'Compact and deep: network rooms, med bay and armory packed round the command room.', want: { def: [1.5, 1], pass: [2, 0.5], util: [2.5, 0.5] }, deep: 1, enclose: 0.8, exposed: 0.6, wrap: 0.9, cluster: 2, compact: 0.15, sideRooms: 0, closeDoors: false, workshop: 0 },
+  ambusher: { n: 'Ambusher', note: 'Side rooms opening onto corridors for flanking; every optional door kept open.', want: { def: [2, 1], pass: [2.5, 1], util: [2.5, 0.5] }, deep: 1.2, enclose: 0.4, exposed: 0.35, wrap: 0.4, cluster: 0.5, compact: 0.03, sideRooms: 1.5, closeDoors: false, workshop: 0 },
+  engineer: { n: 'Engineer', note: 'Network first: generator, security office and life support deep, guarded and together; workshop beside them.', want: { def: [2, 1.5], pass: [2, 1], util: [3, 0.5] }, deep: 2, enclose: 0.6, exposed: 0.5, wrap: 0.7, cluster: 1.6, compact: 0.05, sideRooms: 0, closeDoors: false, workshop: 2 },
+};
+// placement weights for walling in special rooms (tried stronger values 2026-12-06: no measurable gain, see spec/05 §4.16)
+const WRAP_K = 0.5;
+const EXPO_K = 1;
+const UTIL_LATE = false;
+export const PERSONALITY_KEYS = Object.keys(PERSONALITIES) as PersonalityKey[];
+/** Command room and network rooms: the ones attackers want (highlighted in battle, 2026-12-06). */
+export const isSpecialFn = (f: string): boolean => fn(f).t === 'core' || ['generator', 'security', 'lifesupport'].includes(f);
+
+/** Walls of a block's cells: [shared with another block, left outside]. */
+function wallCount(st: HQState, cells: Cell[], self: string): [number, number] {
+  const own = new Set(cells.map(([x, y]) => K(x, y)));
+  let shared = 0;
+  let out = 0;
+  for (const [x, y] of cells)
+    for (let d = 0; d < 4; d++) {
+      const k = K(x + dx(d), y + dy(d));
+      if (own.has(k)) continue;
+      const o = st.occ.get(k);
+      if (o && o !== self) shared++;
+      else out++;
+    }
+  return [shared, out];
+}
+/** How well a finished HQ protects its special rooms: depth from the entries, outer-wall share (lower is better). */
+export function protection(st: HQState): { depth: number; outer: number; coreDepth: number } {
+  const ents = placedOf(st, 'entry');
+  const dE = bfs(st, ents);
+  let depth = 0;
+  let n = 0;
+  let sh = 0;
+  let out = 0;
+  let coreDepth = 0;
+  for (const [id, pl] of st.placed) {
+    const b = blockOf(st, id);
+    if (!isSpecialFn(b.fn)) continue;
+    const dd = dE.get(id) ?? 0;
+    depth += dd;
+    n++;
+    if (fn(b.fn).t === 'core') coreDepth = dd;
+    const [a, o] = wallCount(st, worldCells(b, pl.rot, pl.ox, pl.oy), id);
+    sh += a;
+    out += o;
+  }
+  return { depth: n ? depth / n : 0, outer: sh + out ? out / (sh + out) : 0, coreDepth };
+}
+
+/** AI builder (D27): same rules and set as the player; the personality only changes priorities. Tries a few seeded variants and keeps the best. */
+export function aiBuild(seed: number, pers: PersonalityKey = 'balanced', tries = 1): AIBuild {
+  let best: AIBuild | null = null;
+  let bs = -Infinity;
+  for (let k = 0; k < tries; k++) {
+    const res = aiBuildOnce(seed, pers, k);
+    if (!checklist(res.st).ok) continue;
+    const p = protection(res.st);
+    const P = PERSONALITIES[pers];
+    const sc = p.depth * (P.deep > 2 ? 1.5 : 1) - 8 * p.outer + (pers === 'labyrinth' ? p.coreDepth : 0);
+    if (sc > bs) [best, bs] = [res, sc];
+  }
+  return best ?? aiBuildOnce(seed, pers, 0);
+}
+function aiBuildOnce(seed: number, pers: PersonalityKey, variant: number): AIBuild {
+  const P = PERSONALITIES[pers];
   const st = newState(seed);
-  const r = rng(seed * 97 + 5);
+  const r = rng(seed * 97 + 5 + variant * 7919);
   const steps: AIBuild['steps'] = [];
   for (let k = 0; k < RULES.REROLLS; k++) {
     const seen: Record<string, boolean> = {};
@@ -716,6 +809,7 @@ export function aiBuild(seed: number): AIBuild {
   place(st, first, 0, fx0, 0);
   steps.push({ id: first.id, rot: 0, ox: fx0, oy: 0 });
   const order: Record<string, number> = { pass: 1, def: 2, net: 3, util: 3, inner: 5, entry: 9, core: 9 };
+  const special = (id: string) => isSpecialFn(blockOf(st, id).fn);
   let guard = 0;
   while (st.placed.size < st.set.length && guard++ < 200) {
     const left = st.set.filter((b) => !st.placed.has(b.id));
@@ -724,8 +818,13 @@ export function aiBuild(seed: number): AIBuild {
     const prefs: Block[] = [];
     if (entB && st.placed.size >= Math.ceil(st.set.length / 3)) prefs.push(entB);
     if (core && !entB) prefs.push(core);
-    const pool = left.filter((x) => ROLE(x) !== 'entry' && ROLE(x) !== 'core' && (ROLE(x) !== 'inner' || !core));
-    pool.sort((x, y) => order[ROLE(x)]! - order[ROLE(y)]! || y.cells.length - x.cells.length);
+    // network rooms wait for the command room when they should sit around it
+    const pool = left.filter((x) => ROLE(x) !== 'entry' && ROLE(x) !== 'core' && (ROLE(x) !== 'inner' || !core) && !(ROLE(x) === 'net' && core && P.cluster > 0));
+    // with UTIL_LATE, utility rooms wait until the special rooms are down, so they can wall them in
+    const ord = (x: Block) => (UTIL_LATE && ROLE(x) === 'util' && (core || entB) ? 6 : order[ROLE(x)]!);
+    pool.sort((x, y) => ord(x) - ord(y) || y.cells.length - x.cells.length);
+    // after the command room: network rooms first, so the rest can wall them in
+    if (!core && P.cluster > 0) pool.sort((x, y) => (ROLE(x) === 'net' ? 0 : 1) - (ROLE(y) === 'net' ? 0 : 1));
     prefs.push(...pool, ...left);
     let b: Block | null = null;
     let cands: Cand[] = [];
@@ -756,20 +855,54 @@ export function aiBuild(seed: number): AIBuild {
     const coreId = placedOf(st, 'core')[0];
     const dC = coreId ? bfs(st, [coreId]) : null;
     const role = ROLE(b);
+    // footprint centre (compactness)
+    let fxs = 0;
+    let fys = 0;
+    for (const k of st.occ.keys()) {
+      const [x, y] = k.split(',').map(Number) as [number, number];
+      fxs += x;
+      fys += y;
+    }
+    const fcx = fxs / Math.max(1, st.occ.size);
+    const fcy = fys / Math.max(1, st.occ.size);
+    const isSp = isSpecialFn(b.fn);
     for (const c of cands) {
       const nd = Math.min(...c.nb.map((n) => dE.get(n) ?? 20)) + 1;
+      const cw = worldCells(b, c.rot, c.ox, c.oy);
       let s = 0.45 * c.edges + r() * 0.6;
       if (entB && role !== 'entry' && role !== 'core') s += (role === 'pass' ? 1.6 : 0.8) * nd;
-      else if (!entB && core && role !== 'core' && role !== 'inner') s += (role === 'pass' ? 1.4 : 0.9) * nd;
-      else if (role === 'pass') s -= Math.abs(nd - 2);
-      else if (role === 'def') s -= 2 * Math.abs(nd - 1.5);
-      else if (role === 'net') s -= 1.5 * Math.abs(nd - 3);
-      else if (role === 'util') s -= Math.abs(nd - 3);
-      else if (role === 'core') s += 4 * nd;
-      else if (role === 'inner' && dC) s -= 3 * Math.min(...c.nb.map((n) => dC.get(n) ?? 20));
       else if (role === 'entry') {
         const far = Math.min(...c.nb.map((n) => dE.get(n) ?? 0));
         s += 3 * far - 0.3 * c.edges;
+      } else if (role === 'core') s += 4 * nd;
+      else if (role === 'net') {
+        s += P.deep * nd;
+        if (dC) s -= P.cluster * Math.min(...c.nb.map((n) => dC.get(n) ?? 20));
+      } else if (role === 'inner' && dC) s -= 3 * Math.min(...c.nb.map((n) => dC.get(n) ?? 20));
+      else {
+        const w = P.want[role];
+        if (w) s -= w[1] * Math.abs(nd - w[0]);
+      }
+      if (isSp && !entB) {
+        // special rooms: walled in by the HQ rather than on the outer wall
+        const [sh, out] = wallCount(st, cw, b.id);
+        s += P.enclose * sh - P.exposed * EXPO_K * out;
+      } else if (!isSp && role !== 'entry') {
+        // other rooms: cover the special rooms' outer walls; side rooms open onto corridors
+        let wrapE = 0;
+        let passE = 0;
+        for (const [o, n] of contactsOf(st.occ, cw, b.id)) {
+          if (special(o)) wrapE += n.length;
+          if (isPass(typeOf(st, o))) passE += n.length;
+        }
+        s += P.wrap * wrapE * WRAP_K;
+        if ((role === 'util' || role === 'def') && passE) s += P.sideRooms;
+        if (b.fn === 'workshop' && P.workshop) for (const o of c.nb) if (ROLE(blockOf(st, o)) === 'net') s += P.workshop;
+      }
+      if (P.compact) {
+        const ccx = cw.reduce((a, [x]) => a + x, 0) / cw.length;
+        const ccy = cw.reduce((a, [, y]) => a + y, 0) / cw.length;
+        s -= P.compact * Math.hypot(ccx - fcx, ccy - fcy);
       }
       c.s = s;
     }
@@ -779,6 +912,13 @@ export function aiBuild(seed: number): AIBuild {
     place(st, b, best.rot, best.ox, best.oy);
     steps.push({ id: b.id, rot: best.rot, ox: best.ox, oy: best.oy });
   }
+  // chokepoints and longer routes: close every optional door the rules allow
+  if (P.closeDoors)
+    for (const d of doors(st)) {
+      if (!d.opt || st.closed.has(pk(d.a, d.b))) continue;
+      // the door toggle checks the depth rules; the full checklist also needs one connected HQ
+      if (toggleDoor(st, d.a, d.b).ok && !checklist(st).ok) toggleDoor(st, d.a, d.b);
+    }
   return { st, steps, dealt, rerollsUsed: RULES.REROLLS - st.rerolls };
 }
 
@@ -837,5 +977,6 @@ export function importLayout(L: Layout): HQState {
   return st;
 }
 /** Builds an HQ for the battle: the Balanced AI's build for `seed`. */
-export const aiHQ = (seed: number): HQState => aiBuild(seed).st;
+/** AI-built HQ. The apps use 3 tries (best of three variants: about 1/4 less outer wall round the special rooms). */
+export const aiHQ = (seed: number, pers: PersonalityKey = 'balanced', tries = 1): HQState => aiBuild(seed, pers, tries).st;
 export { FN };

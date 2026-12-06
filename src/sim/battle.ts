@@ -30,7 +30,7 @@ import { type GroupSpec, type Roster, type Side } from './roster';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '1.9';
+export const SIM_VERSION = '2.0';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -40,6 +40,18 @@ export const SETUP_FRONT = 1.5;
 export const SETUP_FLANK = 0.7;
 /** Lobbed shells against a target behind hard / soft cover (2026-12-06, proposal; was no effect). */
 export const LOB_COVER = { hard: 0.6, soft: 0.85 };
+/** Seconds a finished scan keeps showing the neighbouring rooms' enemy groups (2026-12-06, proposal). */
+export const SCAN_TIME = 20;
+/** Med bay healing for defenders with no attacker in the room, and passive healing out of combat (HP/s, 2026-12-06). */
+export const MEDBAY_HEAL = 6;
+export const REST_HEAL = 1;
+export const REST_AFTER = 10;
+/** Defender lockdown (2026-12-06): seconds a door stays sealed, and the cooldown. Breach charge fuse. */
+export const LOCKDOWN_TIME = 30;
+export const LOCKDOWN_COOLDOWN = 60;
+export const CHARGE_FUSE = 2;
+/** Special rooms (2026-12-06): highlighted and known to both sides from the start. */
+export const SPECIAL_FNS = ['core', 'generator', 'security', 'lifesupport'];
 /** AI defender: how many rooms its groups set up in (command room first). */
 export let DEF_ROOMS = 1;
 export const setDefRooms = (n: number) => (DEF_ROOMS = n);
@@ -63,7 +75,9 @@ export type OrderKind =
   | 'regroup'
   | 'stop'
   | 'breach'
-  | 'setup';
+  | 'setup'
+  | 'lockdown'
+  | 'charge';
 export interface Order {
   kind: OrderKind;
   room?: number;
@@ -74,6 +88,9 @@ export interface Order {
   door?: number;
   /** Set-up orders: the neighbouring room enemies are expected from (-1 = outside, through the entrance). */
   from?: number;
+  /** Breach charge (2026-12-06): wall section at this cell, side `dir`. */
+  cell?: number;
+  dir?: number;
 }
 export const ORDER_NAME: Record<OrderKind, string> = {
   move: 'Move to',
@@ -94,11 +111,13 @@ export const ORDER_NAME: Record<OrderKind, string> = {
   stop: 'Stop',
   breach: 'Breach door',
   setup: 'Set up',
+  lockdown: 'Lockdown',
+  charge: 'Breach charge',
 };
 export type GroupState = 'idle' | 'moving' | 'fighting' | 'channelling' | 'holding' | 'done' | 'blocked';
 
 /* ---------- room actions (starter set, spec/05 §4.14) ---------- */
-export type ActionKey = 'flip' | 'topple' | 'patch' | 'seal' | 'relock' | 'sabotage' | 'restart' | 'hack' | 'camera' | 'reprogram' | 'restore' | 'wreck' | 'antiwarp';
+export type ActionKey = 'flip' | 'topple' | 'patch' | 'seal' | 'relock' | 'sabotage' | 'restart' | 'camera' | 'reprogram' | 'restore' | 'wreck' | 'antiwarp' | 'scan';
 export interface ActionDef {
   n: string;
   /** Room functions the action is offered in ('*' = any room). */
@@ -110,6 +129,8 @@ export interface ActionDef {
   quick?: boolean;
   /** Never automatic: only when the controller orders it (2026-12-06). */
   manual?: boolean;
+  /** Needs an engineer in the group (2026-12-06). */
+  engineer?: boolean;
 }
 export const ACTIONS: Record<ActionKey, ActionDef> = {
   flip: { n: 'Flip tables', fns: ['dining'], side: 'both', time: 3, quick: true },
@@ -119,16 +140,17 @@ export const ACTIONS: Record<ActionKey, ActionDef> = {
   relock: { n: 'Relock doors', fns: ['security'], side: 'def', time: 4 },
   sabotage: { n: 'Sabotage generator', fns: ['generator'], side: 'att', time: 6 },
   restart: { n: 'Restart generator', fns: ['generator'], side: 'def', time: 8 },
-  hack: { n: 'Hack feed', fns: ['security'], side: 'att', time: 6, tool: 'hacker' },
   // ordered-only room actions (2026-12-06, proposals for the numbers)
   camera: { n: 'Set up camera', fns: ['*'], side: 'def', time: 6, manual: true },
   reprogram: { n: 'Reprogram defences', fns: ['security'], side: 'att', time: 24, manual: true },
   restore: { n: 'Restore security', fns: ['security'], side: 'def', time: 12, manual: true },
   wreck: { n: 'Destroy life support', fns: ['lifesupport'], side: 'att', time: 15, manual: true },
   antiwarp: { n: 'Install anti-warp', fns: ['generator'], side: 'att', time: 30, manual: true },
+  // engineers only (2026-12-06): charging reveals the engineer; then enemy group tags in neighbouring rooms show
+  scan: { n: 'Scan neighbouring rooms', fns: ['*'], side: 'both', time: 12, manual: true, engineer: true },
 };
 /** Engineers (engineer rig or repair tool) put up hidden cameras (2026-12-06). */
-export const isEngineer = (lo: Loadout): boolean => lo.body === 'engineer' || toolOf(lo) === 'repair';
+export const isEngineer = (lo: Loadout): boolean => lo.body === 'engineer';
 
 /* ---------- entities ---------- */
 export interface Weapon {
@@ -235,6 +257,8 @@ export interface Group {
   acts: 'auto' | 'manual';
   /** Set up against a neighbouring room (2026-12-06): the watched doors. */
   setup: { room: number; from: number; doors: number[] } | null;
+  /** The ordered room action was carried out (actions that stay possible, like Scan, end here). */
+  actionDone: boolean;
 }
 export interface OrderLogEntry {
   /** Step number (Battle.tickN) at which the order was given. */
@@ -290,6 +314,8 @@ export interface Carry {
   defHp: number[];
   doors: string[];
   fixtures: { destroyed: boolean; toppled: boolean }[];
+  /** Breach-charge holes (cell, side) from earlier waves: they stay open. */
+  holes: [number, number][];
   /** Turret fixtures whose turret is destroyed. */
   deadTurrets: number[];
   cameras: { x: number; y: number; hidden: boolean }[];
@@ -311,7 +337,6 @@ export class Battle {
   discovered: Uint8Array;
   knownShape: Uint8Array;
   power = true;
-  hackT = 0;
   capture = 0;
   outcome: Outcome = null;
   timerMax: number;
@@ -321,6 +346,16 @@ export class Battle {
   wave: number;
   /** Life-support equipment wrecked: wounded defenders don't recover between waves (2026-12-06). */
   lifeSupportDown = false;
+  /** When the defenders' lockdown is ready again (battle time). */
+  lockReady = 0;
+  /** The attackers' breach charge has been used this wave. */
+  chargeUsed = false;
+  /** Charges about to go off. */
+  charges: { cell: number; dir: number; at: number }[] = [];
+  /** Engineer scans (2026-12-06): enemy group tags in the rooms around `room` show to `side` until `until`. */
+  scans: { side: Side; room: number; until: number }[] = [];
+  /** Enemy groups a side knows through scans: group id → room and soldier count. */
+  scanTags: Record<Side, Map<number, { room: number; n: number }>> = { att: new Map(), def: new Map() };
   /** Enemies seen by the soldiers in each room, per side (D107). */
   roomVis: Record<Side, Map<number, Set<number>>> = { att: new Map(), def: new Map() };
   events: BattleEvent[] = [];
@@ -356,6 +391,8 @@ export class Battle {
     this.discovered = new Uint8Array(this.map.rooms.length);
     this.knownShape = new Uint8Array(this.map.rooms.length);
     for (const e of this.map.entryRooms) this.knownShape[e] = 1;
+    // special rooms are highlighted for everyone (2026-12-06): the attackers know where they are from the start
+    for (const r of this.map.rooms) if (this.isSpecial(r.idx)) this.knownShape[r.idx] = 1;
     this.sideRoomOf = new Int16Array(0);
     if (setup.carry) this.applyCarry(setup.carry);
     this.deploy('def', setup.def);
@@ -401,6 +438,7 @@ export class Battle {
         color: gs.color ?? '#ffffff',
         acts: gs.acts ?? 'auto',
         setup: null,
+        actionDone: false,
       };
       this.groups.push(g);
       // spawn cells
@@ -534,7 +572,7 @@ export class Battle {
   }
   /** Placed cameras and the anti-warp device: units without weapons, so both sides can find and shoot them. */
   private spawnObject(kind: 'camera' | 'device', side: Side, x: number, y: number, hp: number, hidden = false): Unit {
-    const lo: Loadout = { body: 'synth', armour: 'composite', R: { kind: 'both' }, L: { kind: 'both' }, rear: 'comms', stealth: false } as unknown as Loadout;
+    const lo: Loadout = { body: 'heavy', armour: 'composite', R: { kind: 'both' }, L: { kind: 'both' }, rear: 'none' } as unknown as Loadout;
     const u = this.makeUnit(side, -1, -1, lo, kind === 'camera' ? (hidden ? 'Hidden camera' : 'Camera') : 'Anti-warp device', autoPlan(lo), x, y);
     u.kind = kind;
     u.hp = u.maxHp = hp;
@@ -542,9 +580,19 @@ export class Battle {
     u.hidden = hidden;
     return u;
   }
+  /** Command room, generator room, security office, life-support plant (2026-12-06). */
+  isSpecial(r: number): boolean {
+    const R = this.map.rooms[r];
+    return !!R && (R.t === 'core' || SPECIAL_FNS.includes(R.fn));
+  }
+  /** The attackers know where this room is (discovered, or a highlighted special room). */
+  located(r: number): boolean {
+    return !!this.discovered[r] || this.isSpecial(r);
+  }
   /** Restores what earlier waves left behind (D14). */
   private applyCarry(c: Carry): void {
     const M = this.map;
+    for (const [cell, d] of c.holes ?? []) M.blastWall(cell, d);
     this.lifeSupportDown = c.lifeSupportDown;
     c.doors.forEach((st, i) => {
       const D = M.doors[i];
@@ -583,6 +631,7 @@ export class Battle {
       defHp: defs.map((u) => (this.lifeSupportDown ? u.hp : u.maxHp)),
       // between waves the defenders relock forced doors; destroyed ones stay destroyed
       doors: M.doors.map((d) => (d.state === 'destroyed' ? 'destroyed' : 'locked')),
+      holes: M.doors.filter((d) => d.hole).map((d) => [d.cellsA[0]!, d.d] as [number, number]),
       fixtures: M.fixtures.map((f) => ({ destroyed: !!f.destroyed, toppled: !!f.toppled })),
       deadTurrets: this.units.filter((u) => u.kind === 'turret' && !u.alive).map((u) => u.fx),
       cameras: this.units.filter((u) => u.kind === 'camera' && u.alive && u.side === 'def').map((u) => ({ x: u.x, y: u.y, hidden: u.hidden })),
@@ -594,7 +643,7 @@ export class Battle {
     const dead = new Set(this.setup.carry?.deadTurrets ?? []);
     for (const f of this.map.fixtures) {
       if (f.k !== 'turret' || dead.has(f.idx)) continue;
-      const lo: Loadout = { body: 'synth', armour: 'composite', R: { kind: 'form', k: 'rifle', dmg: 'kinetic' }, L: { kind: 'both' }, rear: 'comms', stealth: false };
+      const lo: Loadout = { body: 'heavy', armour: 'composite', R: { kind: 'form', k: 'rifle', dmg: 'kinetic' }, L: { kind: 'both' }, rear: 'none' };
       const u = this.makeUnit('def', -1, -1, lo, 'Turret', autoPlan(lo), f.x, f.y);
       u.kind = 'turret';
       u.hp = u.maxHp = 80;
@@ -684,6 +733,7 @@ export class Battle {
       if (!A.fns.includes(room.fn) && !A.fns.includes('*')) return false;
       if (A.side !== 'both' && A.side !== g.side) return false;
       if (A.tool && !this.hasTool(g, A.tool)) return false;
+      if (A.engineer && !this.members(g).some((u) => isEngineer(u.lo))) return false;
       return this.actionPossible(k, r);
     });
   }
@@ -705,8 +755,6 @@ export class Battle {
         return this.power;
       case 'restart':
         return !this.power;
-      case 'hack':
-        return this.power && this.hackT <= 0;
       case 'camera':
         return !this.units.some((c) => c.kind === 'camera' && c.alive && c.side === 'def' && this.roomOf(c) === r);
       case 'reprogram':
@@ -717,6 +765,8 @@ export class Battle {
         return !this.lifeSupportDown;
       case 'antiwarp':
         return !this.deviceAlive();
+      case 'scan':
+        return this.map.rooms[r]!.nbrs.length > 0;
     }
   }
   /** An anti-warp device stands: the global timer is stopped (2026-12-06). */
@@ -728,7 +778,6 @@ export class Battle {
     const A = ACTIONS[k];
     if (k === 'camera') return isEngineer(u.lo) ? A.time * 2 : A.time; // hidden cameras take twice as long
     let t = A.time / (BODIES[u.lo.body].toolSpeed ?? 1);
-    if (k === 'reprogram' && toolOf(u.lo) === 'hacker') t *= 0.5;
     return t;
   }
   event(text: string, side: Side | 'both'): void {
@@ -763,6 +812,7 @@ export class Battle {
     g.slotRoom = -1;
     g.holdT = 0;
     g.actor = -1;
+    g.actionDone = false;
     g.room = this.resolveRoom(g, o);
     g.setup = o.kind === 'setup' ? { room: g.room, from: o.from ?? -1, doors: this.setupDoors(g.room, o.from ?? -1) } : null;
     for (const u of this.members(g)) {
@@ -817,7 +867,7 @@ export class Battle {
   pushTarget(g: Group): number {
     const M = this.map;
     const reach = this.reachableRooms(g);
-    if (g.side === 'def' || (this.discovered[M.coreRoom] && reach.has(M.coreRoom))) return M.coreRoom;
+    if (g.side === 'def' || (this.located(M.coreRoom) && reach.has(M.coreRoom))) return M.coreRoom;
     const fromEnt = M.roomDist(M.entryRooms);
     const c = this.groupCentre(g);
     let best = -1;
@@ -867,8 +917,9 @@ export class Battle {
       const my = (D.p0[1] + D.p1[1]) / 2;
       let sc = -dist(c, { x: mx, y: my }) * 0.15 + (this.discovered[to] ? 0 : 2) + (fromEnt[to] ?? 0) * 1.5 + this.rng() * 0.2;
       if (toward >= 0) sc = -(M.roomDist([toward])[to] ?? 99) * 5 - dist(c, { x: mx, y: my }) * 0.1;
-      else if (this.discovered[M.coreRoom]) sc -= (M.coreDist[to] ?? 9) * 3;
+      else if (this.located(M.coreRoom)) sc -= (M.coreDist[to] ?? 9) * 3;
       if (D.state === 'sealed') sc -= 3;
+      if ((D.lockT ?? 0) > 0) sc -= 20; // locked down: wait it out elsewhere
       void from;
       if (sc > bs) [best, bs] = [D.idx, sc];
     }
@@ -898,13 +949,93 @@ export class Battle {
     return out;
   }
 
+  /* ---------- global abilities (2026-12-06) ---------- */
+  /** Defender lockdown: available while the defenders hold the generator room and the security office. */
+  lockdownState(): { ok: boolean; reason: string; wait: number } {
+    const M = this.map;
+    const gen = M.rooms.find((r) => r.fn === 'generator');
+    const sec = M.rooms.find((r) => r.fn === 'security');
+    if (!gen || !sec) return { ok: false, reason: 'needs a generator room and a security office', wait: 0 };
+    if (!this.power) return { ok: false, reason: 'no power', wait: 0 };
+    if (M.keySide !== 'def') return { ok: false, reason: 'defences reprogrammed', wait: 0 };
+    const held = (r: number) => !this.units.some((u) => u.side === 'att' && u.kind === 'soldier' && u.alive && !u.retreated && this.roomOf(u) === r);
+    if (!held(gen.idx) || !held(sec.idx)) return { ok: false, reason: 'attackers in the generator room or security office', wait: 0 };
+    const wait = Math.max(0, this.lockReady - this.t);
+    return wait > 0 ? { ok: false, reason: 'recharging', wait } : { ok: true, reason: '', wait: 0 };
+  }
+  canLockdown(door: number): boolean {
+    const D = this.map.doors[door];
+    return !!D && !D.hole && D.state !== 'destroyed' && this.lockdownState().ok;
+  }
+  /** Whether the attackers may blow this wall section: unused charge, a valid wall, and a wall they know of. */
+  canCharge(cell: number, dir: number): boolean {
+    if (this.chargeUsed) return false;
+    const M = this.map;
+    const w = M.wallAt(cell, dir);
+    if (!w) return false;
+    const a = M.room[w.cells[0]]!;
+    const b = M.room[M.step(w.cells[0], w.d)]!;
+    // the outer outline is known (D102); inner walls need a room on one side whose shape they know
+    return b < 0 || !!this.knownShape[a] || !!this.knownShape[b];
+  }
+  /** Uses a side's global ability; logged like an order so replays repeat it. */
+  ability(o: Order): boolean {
+    if (this.replay) return false;
+    if (o.kind === 'lockdown' ? !this.canLockdown(o.door ?? -1) : !this.canCharge(o.cell ?? -1, o.dir ?? -1)) return false;
+    this.orderLog.push({ n: this.tickN, gid: -1, o: JSON.parse(JSON.stringify(o)) as Order, queue: false, at: this.t });
+    this.applyAbility(o);
+    return true;
+  }
+  private applyAbility(o: Order): void {
+    const M = this.map;
+    if (o.kind === 'lockdown') {
+      const D = M.doors[o.door ?? -1];
+      if (!D) return;
+      D.state = 'sealed';
+      D.lockT = LOCKDOWN_TIME;
+      D.breach = 0;
+      this.lockReady = this.t + LOCKDOWN_COOLDOWN;
+      const where = D.gate ? `the entrance (${M.rooms[D.a]!.name})` : `the door ${M.rooms[D.a]!.name} / ${M.rooms[D.b]!.name}`;
+      this.event(`Lockdown: ${where} sealed for ${LOCKDOWN_TIME} s`, 'def');
+      this.event('A door slammed shut and will not give', 'att');
+    } else if (o.kind === 'charge') {
+      this.chargeUsed = true;
+      this.charges.push({ cell: o.cell!, dir: o.dir!, at: this.t + CHARGE_FUSE });
+      this.event('Breach charge set', 'att');
+    }
+  }
+  private chargeTick(): void {
+    const M = this.map;
+    for (const c of this.charges.filter((c) => this.t >= c.at)) {
+      const di = M.blastWall(c.cell, c.dir);
+      if (di < 0) continue;
+      const D = M.doors[di]!;
+      const mx = (D.p0[0] + D.p1[0]) / 2;
+      const my = (D.p0[1] + D.p1[1]) / 2;
+      for (const u of this.units) if (u.alive && !u.retreated && Math.hypot(u.x - mx, u.y - my) <= 2.2) this.damage(u, 45, 'explosive', null);
+      this.breakCover(mx, my, 1.5, false);
+      this.shots.push({ x0: mx, y0: my, x1: mx, y1: my, t: this.t, type: 'explosive', hit: true, splash: 2, side: 'att', form: 'charge' });
+      const where = D.b < 0 ? `the outer wall of ${M.rooms[D.a]!.name}` : `the wall between ${M.rooms[D.a]!.name} and ${M.rooms[D.b]!.name}`;
+      this.event(`Breach charge blew a hole in ${where}`, 'both');
+    }
+    this.charges = this.charges.filter((c) => this.t < c.at);
+    for (const D of M.doors)
+      if ((D.lockT ?? 0) > 0) {
+        D.lockT! -= TICK;
+        if (D.lockT! <= 0) {
+          D.lockT = 0;
+          if (D.state === 'sealed') D.state = 'locked';
+        }
+      }
+  }
+
   /* ---------- main loop ---------- */
   step(): void {
     if (this.outcome) return;
     const dt = TICK;
     this.t += dt;
     if (this.replay) {
-      for (const e of this.replay) if (e.n === this.tickN) this.applyOrder(e.gid, e.o, e.queue, e.at);
+      for (const e of this.replay) if (e.n === this.tickN) e.gid < 0 ? this.applyAbility(e.o) : this.applyOrder(e.gid, e.o, e.queue, e.at);
     } else for (const side of ['att', 'def'] as Side[]) this.ai[side]?.(this);
     this.visT -= dt;
     if (this.visT <= 0) {
@@ -914,8 +1045,8 @@ export class Battle {
     for (const g of this.groups) this.groupTick(g, dt);
     for (const u of this.units) if (u.alive && !u.retreated) this.unitTick(u, dt);
     this.support(dt);
+    this.chargeTick();
     this.shots = this.shots.filter((s) => this.t - s.t < 0.35);
-    if (this.hackT > 0) this.hackT -= dt;
     this.alarms = this.alarms.filter((a) => this.t - a.t < 4);
     if (!this.deviceAlive()) this.timeLeft = Math.max(0, this.timeLeft - dt);
     this.captureTick(dt);
@@ -928,11 +1059,6 @@ export class Battle {
     let s = u.kind === 'turret' ? 12 : BODIES[u.lo.body].sight;
     const dark = (r: number) => r >= 0 && (!this.power || this.map.rooms[r]!.mods.includes('dark'));
     if (dark(this.roomOf(u)) || dark(this.roomOf(e))) s *= 0.6;
-    if (e.lo.stealth && e.kind === 'soldier' && e.revealT <= 0) {
-      const scanner = this.units.some((o) => o.alive && o.side === u.side && toolOf(o.lo) === 'scanner' && dist(o, e) <= 8);
-      const arch = this.power && this.roomOf(e) >= 0 && this.map.rooms[this.roomOf(e)]!.fn === 'checkpoint' && u.side === 'def';
-      if (!scanner && !arch) s = Math.min(s, 3);
-    }
     return s;
   }
   private vision(): void {
@@ -960,23 +1086,39 @@ export class Battle {
       }
     }
     // built-in cameras (security network; needs power): they feed whoever the HQ answers to (defenders, or
-    // attackers after Reprogram), and the other side too after Hack feed
+    // attackers after Reprogram)
     const owner = M.keySide;
     if (this.power)
       for (const f of M.fixtures) {
         if (f.k !== 'camera' || f.destroyed) continue;
         for (const e of live) {
           if (this.roomOf(e) !== f.room || e.kind === 'camera') continue;
-          if (e.lo.stealth && e.revealT <= 0) continue;
           if (e.side !== owner) this.seen[owner].add(e.id);
-          else if (this.hackT > 0) this.seen[other(owner)].add(e.id);
         }
       }
     // placed cameras (2026-12-06): battery powered, show every enemy in their room until destroyed
     for (const c of live) {
       if (c.kind !== 'camera') continue;
       const r = this.roomOf(c);
-      for (const e of live) if (e.side !== c.side && e.kind === 'soldier' && this.roomOf(e) === r && !(e.lo.stealth && e.revealT <= 0)) this.seen[c.side].add(e.id);
+      for (const e of live) if (e.side !== c.side && e.kind === 'soldier' && this.roomOf(e) === r) this.seen[c.side].add(e.id);
+    }
+    // a scanning engineer gives its position away (2026-12-06)
+    for (const u of live) if (u.kind === 'soldier' && u.channel?.action === 'scan') this.seen[other(u.side)].add(u.id);
+    // finished scans: enemy group tags in the neighbouring rooms
+    this.scans = this.scans.filter((sc) => sc.until > this.t);
+    for (const side of ['att', 'def'] as Side[]) this.scanTags[side] = new Map();
+    for (const sc of this.scans) {
+      const rooms = new Set(M.rooms[sc.room]!.nbrs);
+      for (const e of live) {
+        if (e.side === sc.side || e.kind !== 'soldier' || e.group < 0) continue;
+        const er = this.roomOf(e);
+        if (!rooms.has(er)) continue;
+        const t = this.scanTags[sc.side].get(e.group);
+        if (t && t.room === er) t.n++;
+        else if (!t) this.scanTags[sc.side].set(e.group, { room: er, n: 1 });
+      }
+      // scanned groups count as known positions, so they can be attacked (hunt to their room)
+      for (const [gid, t] of this.scanTags[sc.side]) this.lastKnown[sc.side].set(gid, { x: M.rooms[t.room]!.cx, y: M.rooms[t.room]!.cy, t: this.t });
     }
     // shared view (D107): a soldier knows what any ally in its room sees
     for (const side of ['att', 'def'] as Side[]) this.roomVis[side] = new Map();
@@ -1003,30 +1145,8 @@ export class Battle {
         this.event(`Alarm: attackers entered ${room.name}`, 'def');
       }
     }
-    // comms listening post, two-way (D83)
+    // (the comms listening post, D83, was removed with the comms pack on 2026-12-06; the engineer's Scan replaces it)
     for (const side of ['att', 'def'] as Side[]) this.blips[side] = new Map();
-    for (const c of live) {
-      if (c.kind !== 'soldier' || c.lo.rear !== 'comms') continue;
-      const r = this.roomOf(c);
-      if (r < 0) continue;
-      const near = new Set([r, ...M.rooms[r]!.nbrs]);
-      let enemyNear = false;
-      for (const e of live) {
-        if (e.side === c.side || e.kind !== 'soldier') continue;
-        const er = this.roomOf(e);
-        if (!near.has(er)) continue;
-        enemyNear = true;
-        if (!this.seen[c.side].has(e.id)) this.blips[c.side].set(er, (this.blips[c.side].get(er) ?? 0) + 1);
-      }
-      if (enemyNear) {
-        const g = this.groups[c.group];
-        if (g)
-          for (const m of this.members(g)) {
-            const mr = this.roomOf(m);
-            if (mr >= 0 && !this.seen[other(c.side)].has(m.id)) this.blips[other(c.side)].set(mr, (this.blips[other(c.side)].get(mr) ?? 0) + 1);
-          }
-      }
-    }
     // last known positions of enemy groups
     for (const side of ['att', 'def'] as Side[]) {
       const pos = new Map<number, { x: number; y: number; n: number }>();
@@ -1236,7 +1356,7 @@ export class Battle {
           if (threat) return k;
           break;
         case 'patch':
-          if (!enemiesHere && m.some((u) => !BODIES[u.lo.body].repairOnly && u.hp / u.maxHp < 0.6)) return k;
+          if (!enemiesHere && m.some((u) => u.hp / u.maxHp < 0.6)) return k;
           break;
         case 'seal':
           if (threat && room.fn === 'vestibule') return k;
@@ -1247,7 +1367,6 @@ export class Battle {
           break;
         case 'relock':
         case 'restart':
-        case 'hack':
           if (!enemiesHere) return k;
           break;
       }
@@ -1257,6 +1376,10 @@ export class Battle {
   private actionGroupTick(g: Group, m: Unit[], enemiesInRoom: boolean, done: (next?: Order) => void): void {
     const k = g.order!.action!;
     const A = ACTIONS[k];
+    if (g.actionDone) {
+      done({ kind: 'hold', room: g.room });
+      return;
+    }
     if (!this.actionPossible(k, g.room)) {
       if (!m.some((u) => u.channel?.action === k)) done({ kind: 'hold', room: g.room });
       return;
@@ -1266,9 +1389,9 @@ export class Battle {
       return;
     }
     g.reason = '';
-    const actorOk = (u: Unit) => this.roomOf(u) === g.room && (!A.tool || toolOf(u.lo) === A.tool);
-    // who does it: engineers place cameras (hidden ones), hackers reprogram fastest, otherwise the quickest hands
-    const pref = (u: Unit) => (k === 'camera' && isEngineer(u.lo) ? 10 : 0) + (k === 'reprogram' && toolOf(u.lo) === 'hacker' ? 10 : 0) + (BODIES[u.lo.body].toolSpeed ?? 1);
+    const actorOk = (u: Unit) => this.roomOf(u) === g.room && (!A.tool || toolOf(u.lo) === A.tool) && (!A.engineer || isEngineer(u.lo));
+    // who does it: engineers place cameras (hidden ones) and scan, otherwise the quickest hands
+    const pref = (u: Unit) => ((k === 'camera' || k === 'scan') && isEngineer(u.lo) ? 10 : 0) + (BODIES[u.lo.body].toolSpeed ?? 1);
     let actor = this.units[g.actor];
     if (!actor || !actor.alive || !actorOk(actor)) {
       actor = m.filter(actorOk).sort((a, b) => pref(b) - pref(a))[0];
@@ -1283,6 +1406,7 @@ export class Battle {
     if (!room) return;
     const g = this.groups[u.group];
     const who = g ? g.name : 'A unit';
+    if (g && g.order?.kind === 'action' && g.order.action === k) g.actionDone = true;
     switch (k) {
       case 'flip':
       case 'topple':
@@ -1299,7 +1423,7 @@ export class Battle {
         this.patchUses.set(r, (this.patchUses.get(r) ?? 3) - 1);
         if (g)
           for (const m of this.members(g))
-            if (this.roomOf(m) === r && !BODIES[m.lo.body].repairOnly) m.hp = Math.min(m.maxHp, m.hp + 40);
+            if (this.roomOf(m) === r) m.hp = Math.min(m.maxHp, m.hp + 40);
         this.event(`${who}: patched up in ${room.name}`, u.side);
         break;
       case 'seal':
@@ -1324,10 +1448,6 @@ export class Battle {
       case 'restart':
         this.setPower(true);
         this.event('Generator restarted: power is back', 'both');
-        break;
-      case 'hack':
-        this.hackT = 60;
-        this.event(`${who}: hacked the camera feed (60 s)`, 'att');
         break;
       case 'camera': {
         const hidden = isEngineer(u.lo);
@@ -1360,6 +1480,10 @@ export class Battle {
         this.lifeSupportDown = true;
         this.event('Life support wrecked: wounded defenders can no longer recover between attacks', 'both');
         break;
+      case 'scan':
+        this.scans.push({ side: u.side, room: r, until: this.t + SCAN_TIME });
+        this.event(`${who}: scan of the rooms around ${room.name} (${SCAN_TIME} s)`, u.side);
+        break;
       case 'antiwarp':
         this.spawnObject('device', 'att', u.x, u.y, 200);
         this.event('Anti-warp device installed in the generator room: the global timer has stopped', 'both');
@@ -1369,7 +1493,12 @@ export class Battle {
   private setPower(on: boolean): void {
     this.power = on;
     // a blackout releases lockdowns (sealed doors need power) but ordinary locks stay locked (proposal, v1.3)
-    if (!on) for (const d of this.map.doors) if (d.state === 'sealed') d.state = 'locked';
+    if (!on)
+      for (const d of this.map.doors)
+        if (d.state === 'sealed') {
+          d.state = 'locked';
+          d.lockT = 0;
+        }
   }
 
   /* ---------- units ---------- */
@@ -1381,7 +1510,7 @@ export class Battle {
     const F = w ? (FORMS[w.k] as Form) : null;
     const o = this.groups[u.group]?.order?.kind;
     const offensive = o === 'attack' || o === 'clear' || o === 'push' || o === 'seize' || o === 'move' || o === 'discover';
-    const tough = u.lo.body === 'heavy' || (u.lo.body === 'armoured' && u.lo.L.kind === 'tool' && u.lo.L.k === 'shield');
+    const tough = u.lo.body === 'heavy' || (u.lo.L.kind === 'tool' && u.lo.L.k === 'shield');
     if (s.closer === 'auto') s.closer = F?.melee || (F && F.opt <= 6) ? 'close' : F && F.opt >= 14 ? 'back' : 'hold';
     if (s.farther === 'auto') s.farther = offensive ? 'cover' : 'wait';
     if (s.cover === 'auto') s.cover = F?.melee ? 'ignore' : tough ? 'handy' : 'prefer';
@@ -1489,9 +1618,8 @@ export class Battle {
     this.pickWeapon(u, s);
     // healing (medkit / repair tool)
     const tool = toolOf(u.lo);
-    if ((tool === 'medkit' || tool === 'repair') && !u.channel) {
-      const synth = tool === 'repair';
-      const hurt = this.members(g).filter((a) => a !== u && (synth ? BODIES[a.lo.body].repairOnly : !BODIES[a.lo.body].repairOnly) && a.hp / a.maxHp < 0.7 && dist(a, u) <= 1.6);
+    if (tool === 'medkit' && !u.channel) {
+      const hurt = this.members(g).filter((a) => a !== u && a.hp / a.maxHp < 0.7 && dist(a, u) <= 1.6);
       const urgent = hurt.some((a) => a.hp / a.maxHp < 0.3);
       if (hurt.length && (s.tool === 'tool' || u.vis.length === 0 || urgent)) {
         const a = hurt.sort((p, q) => p.hp / p.maxHp - q.hp / q.maxHp)[0]!;
@@ -1719,7 +1847,7 @@ export class Battle {
     if (!known.length && !hitRecently) {
       const heard = here >= 0 ? this.units.filter((e) => e.alive && !e.retreated && e.side !== u.side && e.kind === 'soldier' && this.roomOf(e) === here) : [];
       if (heard.length) {
-        // close in until they show up (stealth fields only hide beyond 3 cells)
+        // close in until they show up
         const near = heard.sort((p, q) => dist(u, p) - dist(u, q))[0]!;
         const cell = this.cellToward(u, near, 2.5);
         if (cell >= 0) {
@@ -2099,7 +2227,7 @@ export class Battle {
         return;
       }
     }
-    let sp = BODIES[u.lo.body].speed * (u.lo.rear === 'exo' ? 1.1 : 1) * (u.lo.L.kind === 'tool' && u.lo.L.k === 'shield' ? 0.9 : 1);
+    let sp = BODIES[u.lo.body].speed * (u.lo.L.kind === 'tool' && u.lo.L.k === 'shield' ? 0.9 : 1);
     sp *= this.pace;
     if (u.slow > 0) sp *= 0.7;
     const r = this.roomOf(u);
@@ -2189,6 +2317,7 @@ export class Battle {
         u.channel = null;
         return;
       }
+      if ((D.lockT ?? 0) > 0) return; // locked down: no progress until it lifts
       D.breach += dt / ch.need;
       if (D.breach < 1) return;
       u.channel = null;
@@ -2338,18 +2467,20 @@ export class Battle {
       e.shield -= toShield;
       a -= toShield / (type === 'ion' ? 2 : 1);
     }
+    // heavy suits take less of the final damage (2026-12-06)
+    const dr = e.kind === 'soldier' ? (BODIES[e.lo.body].dr ?? 1) : 1;
+    a *= dr;
     e.hp -= a;
     if (src && !dot) {
       const m = e.kind === 'soldier' ? thru(e.lo.armour, type) : 1;
-      this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * m, type, t: this.t, side: src.side, target: e.id, group: src.group, mult: m, sx: src.x, sy: src.y, form: src.kind === 'turret' ? 'turret' : (src.weapons[src.wi]?.k ?? 'rifle') });
+      this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * m * dr, type, t: this.t, side: src.side, target: e.id, group: src.group, mult: m, sx: src.x, sy: src.y, form: src.kind === 'turret' ? 'turret' : (src.weapons[src.wi]?.k ?? 'rifle') });
     }
     if (!dot && type === 'plasma') {
       e.burnT = 3;
       e.burnDps = Math.max(e.burnDps * (e.burnT > 0 ? 1 : 0), amount * ((DMG_INFO.plasma.burn ?? 0) / DMG_INFO.plasma.raw));
     }
     if (!dot && type === 'ion') {
-      const electronic = e.kind !== 'soldier' || BODIES[e.lo.body].electronic;
-      if (e.kind === 'soldier' && BODIES[e.lo.body].electronic) e.stun = Math.max(e.stun, 1);
+      const electronic = e.kind !== 'soldier';
       e.ionAcc += a;
       if (electronic && e.ionAcc >= 40) {
         e.ionAcc -= 40;
@@ -2381,7 +2512,15 @@ export class Battle {
     }
     for (const c of live) {
       if (c.lo.rear === 'shieldgen') for (const a of live) if (a.side === c.side && dist(a, c) <= 3) a.shieldMax = 40;
-      if (c.lo.rear === 'medpack') for (const a of live) if (a.side === c.side && a.group === c.group && dist(a, c) <= 4 && !BODIES[a.lo.body].repairOnly) a.hp = Math.min(a.maxHp, a.hp + 2 * dt);
+      if (c.lo.rear === 'medpack') for (const a of live) if (a.side === c.side && a.group === c.group && dist(a, c) <= 4) a.hp = Math.min(a.maxHp, a.hp + 2 * dt);
+    }
+    // defenders heal in a med bay with no attacker inside, and slowly anywhere once out of combat (2026-12-06)
+    for (const u of live) {
+      if (u.side !== 'def' || u.hp >= u.maxHp) continue;
+      const r = this.roomOf(u);
+      const room = r >= 0 ? this.map.rooms[r]! : null;
+      if (room?.fn === 'medbay' && !live.some((a) => a.side === 'att' && this.roomOf(a) === r)) u.hp = Math.min(u.maxHp, u.hp + MEDBAY_HEAL * dt);
+      else if (u.noContactT > REST_AFTER && this.t - u.lastHitT > REST_AFTER) u.hp = Math.min(u.maxHp, u.hp + REST_HEAL * dt);
     }
     for (const u of live) {
       if (u.shieldMax === 0) u.shield = 0;

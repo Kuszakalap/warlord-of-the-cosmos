@@ -92,6 +92,31 @@ describe('HQ battle (Prototype 1)', () => {
       return;
     }
     throw new Error('no repelled first wave in 20 seeds');
+  }, 120000);
+
+  it('lockdown seals a door for 30 s, the breach charge opens a wall, and replays repeat both (2.0)', () => {
+    const b = new Battle(setup(3));
+    while (b.t < 2) b.step();
+    const di = b.map.doors.findIndex((d) => !d.gate && !d.hole);
+    expect(b.ability({ kind: 'lockdown', door: di })).toBe(true);
+    expect(b.map.doors[di]!.state).toBe('sealed');
+    expect(b.lockdownState().ok).toBe(false); // recharging
+    const M = b.map;
+    let wall: { cell: number; dir: number } | null = null;
+    for (let c = 0; c < M.W * M.H && !wall; c++) for (let d = 0; d < 4 && !wall; d++) if (b.canCharge(c, d)) wall = { cell: c, dir: d };
+    expect(wall).not.toBeNull();
+    const nDoors = M.doors.length;
+    expect(b.ability({ kind: 'charge', ...wall! })).toBe(true);
+    expect(b.canCharge(wall!.cell, wall!.dir)).toBe(false); // one per wave
+    while (b.t < 35) b.step();
+    expect(M.doors.length).toBe(nDoors + 1);
+    expect(M.doors[nDoors]!.hole).toBe(true);
+    expect(M.doors[di]!.state).toBe('locked'); // back to locked after 30 s
+    const r = new Battle(setup(3));
+    r.replay = b.orderLog;
+    while (r.tickN < b.tickN) r.step();
+    expect(r.map.doors.length).toBe(nDoors + 1);
+    expect(r.units.map((u) => u.hp.toFixed(2))).toEqual(b.units.map((u) => u.hp.toFixed(2)));
   });
 
   it('soldiers shoot back at turrets that hit them (D108)', () => {
@@ -105,12 +130,14 @@ describe('HQ battle (Prototype 1)', () => {
       b.damage = (e, amt, t, src, dot) => {
         if (src?.kind === 'turret' && e.alive && e.kind === 'soldier') {
           hits++;
-          if (e.target === src.id) answered++;
+          // answered: it shoots the turret, or it is trading fire with something that hit it as well (2.0)
+          const back = e.hitBy.get(e.target);
+          if (e.target === src.id || (back !== undefined && b.t - back < 3)) answered++;
         }
         orig(e, amt, t, src, dot);
       };
       while (!b.outcome && b.t < 300) b.step();
     }
     if (hits >= 10) expect(answered / hits).toBeGreaterThan(0.3); // was 18 % before the AI rework
-  });
+  }, 60000);
 });

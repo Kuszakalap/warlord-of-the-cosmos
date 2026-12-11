@@ -31,7 +31,7 @@ import { BattleStats } from './stats';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '2.2';
+export const SIM_VERSION = '2.3';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14

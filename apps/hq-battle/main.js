@@ -9,7 +9,7 @@ import { BattleMap, MARGIN } from '@/sim/map';
 import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION, isEngineer, SPECIAL_FNS } from '@/sim/battle';
 import { newInvasion, endWave, nextWave, BETWEEN } from '@/sim/waves';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.3';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
@@ -31,7 +31,7 @@ function setSide(side) {
   $('sAtt').setAttribute('aria-pressed', side === 'att');
   $('sDef').setAttribute('aria-pressed', side === 'def');
   $('sideTxt').textContent = side === 'att'
-    ? 'You start outside the HQ and see only rooms you have entered. Reach the command room and hold it for 60 s before the 15-minute timer runs out. Up to 15 soldiers in 3 types. Every door is locked: your soldiers breach them (a breaching tool is faster and destroys the door). Once per wave the breach charge blows a door-sized hole in a wall inside the HQ (not Reinforced ones): a shortcut between two rooms that stays open in later waves.'
+    ? 'You start outside the HQ and see only rooms you have entered. Reach the command room and hold it for 60 s before the 15-minute timer runs out. Up to 15 soldiers in 3 types. Every door is locked: your soldiers breach them (a breaching tool is faster and destroys the door). Once per wave the breach charge blows a door-sized hole in a wall inside the HQ (not the command room walls, not Reinforced ones): a shortcut between two rooms that stays open in later waves.'
     : 'You know your whole base and see attackers through your soldiers, turrets and cameras. Hold out until the timer runs out, or wipe the attackers out. Up to 15 soldiers in 5 types. Your soldiers pass your own locked doors; attackers must breach them. While you hold the generator room and the security office, Lockdown seals any door for 30 s, once a minute.';
   roster = newRoster(side, S.bSeed);
   groups = autoGroups(roster);
@@ -955,7 +955,7 @@ function abilityState() {
     return { ok: false, label: st.wait > 0 ? `🔒 Lockdown ${fmt(st.wait)}` : '🔒 Lockdown', why: st.wait > 0 ? '' : 'Off: ' + st.reason, title: 'Lockdown unavailable: ' + st.reason };
   }
   if (B.chargeUsed) return { ok: false, label: '💥 Breach charge', why: 'Used this wave', title: 'One breach charge per wave' };
-  return { ok: true, label: '💥 Breach charge', title: 'Blow a door-sized hole in a wall between two rooms (not outer walls, not Reinforced ones), right where you point: a shortcut that stays open in later waves. One per wave.' };
+  return { ok: true, label: '💥 Breach charge', title: 'Blow a door-sized hole in a wall between two rooms (not outer walls, not the command room, not Reinforced rooms), right where you point: a shortcut that stays open in later waves. One per wave.' };
 }
 function renderAbility() {
   const btn = $('abil');
@@ -1001,7 +1001,7 @@ function startAbility() {
   view.lockPick = ab.kind === 'lockdown';
   const bar = $('pickbar');
   bar.style.setProperty('--gc', S.side === 'def' ? '#3fe0b0' : '#ff6b57');
-  bar.innerHTML = ab.kind === 'lockdown' ? '<b>Lockdown</b>: click a door to seal it for 30 s · Esc cancels' : '<b>Breach charge</b>: point at a wall between two rooms and click to blow it open there (not outer or Reinforced walls) · Esc cancels';
+  bar.innerHTML = ab.kind === 'lockdown' ? '<b>Lockdown</b>: click a door to seal it for 30 s · Esc cancels' : '<b>Breach charge</b>: point at a wall between two rooms and click to blow it open there (not outer walls, the command room or Reinforced rooms) · Esc cancels';
   bar.style.display = 'block';
   renderAbility();
 }
@@ -1067,7 +1067,8 @@ function abilityHover(e) {
     if (wn) {
       const M = B.map, rb = M.step(wn.cell, wn.dir) >= 0 ? M.room[M.step(wn.cell, wn.dir)] : -1;
       const reinf = [M.room[wn.cell], rb].some((r) => r >= 0 && M.rooms[r].mods.includes('reinforced'));
-      txt = wn.ok ? 'Blow this wall open' : wn.outer ? 'Outer wall: the charge only opens walls inside the HQ' : reinf ? 'Reinforced: a charge cannot breach it' : wn.w ? 'You do not know what is behind this wall yet' : 'Too short, or next to an opening: pick another section';
+      const coreWall = [M.room[wn.cell], rb].includes(M.coreRoom);
+      txt = wn.ok ? 'Blow this wall open' : wn.outer ? 'Outer wall: the charge only opens walls inside the HQ' : coreWall ? 'The command room cannot be breached through a wall' : reinf ? 'Reinforced: a charge cannot breach it' : wn.w ? 'You do not know what is behind this wall yet' : 'Too short, or next to an opening: pick another section';
     }
   }
   if (!txt) { tip.style.display = 'none'; return; }

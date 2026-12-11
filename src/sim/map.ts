@@ -309,6 +309,8 @@ export class BattleMap {
     if (rb === ra) return null;
     if (rb < 0 && !this.exterior[j]) return null;
     if (this.rooms[ra]!.mods.includes('reinforced') || (rb >= 0 && this.rooms[rb]!.mods.includes('reinforced'))) return null;
+    // the command room can never be breached through a wall (2026-12-11)
+    if (ra === this.coreRoom || rb === this.coreRoom) return null;
     const along = d === 0 || d === 2 ? [1, -1] : [this.W, -this.W];
     for (const s of along) {
       const k = i + s;

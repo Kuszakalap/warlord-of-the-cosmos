@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RULES, PERSONALITY_KEYS, aiBuild, bfs, blockOf, checklist, exportLayout, importLayout, newState, placedOf, reroll, doors } from './hq';
+import { RULES, PERSONALITY_KEYS, aiBuild, bfs, blockOf, checklist, exportLayout, importLayout, newState, placedOf, reroll, doors, pk, toggleDoor } from './hq';
 
 describe('HQ builder rules', () => {
   it('AI builds are deterministic for a seed', () => {
@@ -48,4 +48,29 @@ describe('HQ builder rules', () => {
     expect(doors(back).map((d) => [d.a, d.b, d.open])).toEqual(doors(st).map((d) => [d.a, d.b, d.open]));
     expect(checklist(back).ok).toBe(true);
   });
+
+  it('a door that would cut part of the HQ off cannot be closed (2026-12-11)', () => {
+    let refused = 0;
+    for (const pers of PERSONALITY_KEYS)
+    for (let seed = 1; seed <= 6; seed++) {
+      const st = aiBuild(seed, pers).st;
+      const all = [...st.placed.keys()];
+      for (const d of doors(st)) {
+        if (!d.opt || st.closed.has(pk(d.a, d.b))) continue;
+        // would closing it split the HQ?
+        st.closed.add(pk(d.a, d.b));
+        const splits = bfs(st, [all[0]!]).size < all.length;
+        st.closed.delete(pk(d.a, d.b));
+        const r = toggleDoor(st, d.a, d.b);
+        if (splits) {
+          expect(r.ok).toBe(false);
+          expect(st.closed.has(pk(d.a, d.b))).toBe(false);
+          refused++;
+        } else if (r.ok) toggleDoor(st, d.a, d.b); // put it back
+      }
+      // whatever was closed, every entry still reaches every block
+      for (const e of placedOf(st, 'entry')) expect(bfs(st, [e]).size).toBe(all.length);
+    }
+    expect(refused).toBeGreaterThan(0);
+  }, 120000);
 });

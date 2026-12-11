@@ -432,6 +432,22 @@ export function place(st: HQState, b: Block, rot: number, ox: number, oy: number
 export function unplace(st: HQState, id: string): void {
   st.placed.delete(id);
   rebuild(st);
+  // keep what is left in one piece where a closed door is all that splits it (2026-12-11)
+  const all = [...st.placed.keys()];
+  if (!all.length) return;
+  for (let guard = 0; guard < 50; guard++) {
+    const reach = bfs(st, [all[0]!]);
+    if (reach.size === all.length) return;
+    let opened = false;
+    for (const key of [...st.closed]) {
+      const [a, b] = key.split('|') as [string, string];
+      if (!st.placed.has(a) || !st.placed.has(b) || reach.has(a) === reach.has(b)) continue;
+      st.closed.delete(key);
+      opened = true;
+      break;
+    }
+    if (!opened) return; // a real gap: the removed block was the only link, and the checklist says so
+  }
 }
 function rebuild(st: HQState): void {
   st.occ.clear();
@@ -470,6 +486,15 @@ export function toggleDoor(st: HQState, a: string, b: string): { ok: boolean; wh
       if (open <= 1) return { ok: false, why: 'Keep at least one connection from this room to a corridor or connector' };
     }
     st.closed.add(key);
+    // the HQ must stay in one piece, so every entry keeps a way to the command room (2026-12-11)
+    const all = [...st.placed.keys()];
+    const reach = bfs(st, [all[0]!]);
+    if (reach.size < all.length) {
+      st.closed.delete(key);
+      const cut = all.filter((id) => !reach.has(id));
+      const names = [...new Set(cut.map((id) => fn(blockOf(st, id).fn).n))].slice(0, 3).join(', ');
+      return { ok: false, why: `Closing it would cut ${names} off from the rest of the HQ: every entry needs a way to the command room` };
+    }
   }
   return { ok: true };
 }

@@ -119,6 +119,11 @@ describe('HQ battle (Prototype 1)', () => {
     for (let c = 0; c < M.W * M.H; c++) for (let d = 0; d < 4; d++) if (M.room[c]! >= 0 && M.step(c, d) >= 0 && M.room[M.step(c, d)]! < 0 && M.edge[c * 4 + d] === 1) outer.push(c * 4 + d);
     const fresh = new Battle(setup(3));
     expect(outer.some((k) => fresh.canCharge(Math.floor(k / 4), k % 4))).toBe(false);
+    // and never a wall of the command room (2026-12-11)
+    const core = fresh.map.rooms[fresh.map.coreRoom]!;
+    fresh.knownShape.fill(1);
+    for (const c of core.cells) for (let d = 0; d < 4; d++) expect(fresh.canCharge(c, d)).toBe(false);
+    for (let c = 0; c < M.W * M.H; c++) for (let d = 0; d < 4; d++) if (M.room[M.step(c, d)] === M.coreRoom && M.room[c] !== M.coreRoom) expect(fresh.canCharge(c, d)).toBe(false);
     expect(M.doors[di]!.state).toBe('locked'); // back to locked after 30 s
     const r = new Battle(setup(3));
     r.replay = b.orderLog;

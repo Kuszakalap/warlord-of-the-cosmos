@@ -31,7 +31,7 @@ import { BattleStats } from './stats';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '2.1';
+export const SIM_VERSION = '2.2';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -640,8 +640,9 @@ export class Battle {
       timeLeft: Math.max(0, this.timeLeft - between),
       lifeSupportDown: this.lifeSupportDown,
       defHp: defs.map((u) => (this.lifeSupportDown ? u.hp : u.maxHp)),
-      // between waves the defenders relock forced doors; destroyed ones stay destroyed
-      doors: M.doors.map((d) => (d.state === 'destroyed' ? 'destroyed' : 'locked')),
+      // between waves every door is closed and locked again, destroyed ones rebuilt (2026-12-11);
+      // only breach-charge holes stay open
+      doors: M.doors.map((d) => (d.hole ? 'destroyed' : 'locked')),
       holes: M.doors.filter((d) => d.hole).map((d) => [d.cellsA[0]!, d.d] as [number, number]),
       fixtures: M.fixtures.map((f) => ({ destroyed: !!f.destroyed, toppled: !!f.toppled })),
       deadTurrets: this.units.filter((u) => u.kind === 'turret' && !u.alive).map((u) => u.fx),
@@ -986,8 +987,9 @@ export class Battle {
     if (!w) return false;
     const a = M.room[w.cells[0]]!;
     const b = M.room[M.step(w.cells[0], w.d)]!;
-    // the outer outline is known (D102); inner walls need a room on one side whose shape they know
-    return b < 0 || !!this.knownShape[a] || !!this.knownShape[b];
+    // inner walls only (2026-12-11): no new entrances; a room on one side must be known by its shape
+    if (a < 0 || b < 0) return false;
+    return !!this.knownShape[a] || !!this.knownShape[b];
   }
   /** Uses a side's global ability; logged like an order so replays repeat it. */
   ability(o: Order): boolean {

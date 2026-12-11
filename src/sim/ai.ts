@@ -12,11 +12,7 @@ import { ACTIONS, isEngineer, type Battle, type Group, type Order } from './batt
 function chargeTarget(b: Battle, gs: Group[]): { cell: number; dir: number; score: number } | null {
   const M = b.map;
   const reach = new Set<number>();
-  let outside = false;
-  for (const g of gs) {
-    if (b.groupRoom(g) < 0) outside = true;
-    for (const r of b.reachableRooms(g)) reach.add(r);
-  }
+  for (const g of gs) for (const r of b.reachableRooms(g)) reach.add(r);
   const value = (o: number): number => {
     if (o < 0 || reach.has(o)) return 0;
     if (o === M.coreRoom) return 10;
@@ -32,8 +28,8 @@ function chargeTarget(b: Battle, gs: Group[]): { cell: number; dir: number; scor
         const j = M.step(i, d);
         if (j < 0 || M.edge[i * 4 + d] !== 1) continue;
         const o = M.room[j]!;
-        // inner wall from reachable ground into a valuable room, or an outer wall of a valuable room while outside
-        const v = fromIn ? value(o) : o < 0 && outside ? value(R.idx) : 0;
+        // inner walls only (2026-12-11): from reachable ground into a valuable room
+        const v = fromIn ? value(o) : 0;
         if (v <= 0 || !b.canCharge(i, d)) continue;
         // prefer walls near where the groups are
         const near = Math.min(...gs.map((g) => Math.hypot(b.groupCentre(g).x - M.cx(i), b.groupCentre(g).y - M.cy(i))));

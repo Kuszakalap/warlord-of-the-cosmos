@@ -117,7 +117,14 @@ table.groups input[type=text]{width:100%}
 .etag{position:absolute;left:0;top:0;pointer-events:auto;padding:2px 7px;border-radius:5px;border:1.5px dashed var(--enemy,#ff6b57);background:rgba(20,6,6,.82);color:#fff;font:500 11px Inter,sans-serif;white-space:nowrap;text-shadow:0 1px 2px #000}
 .etag.hot{border-style:solid;border-color:#ffd166;background:rgba(40,30,6,.9)}
 .abil{border-color:var(--side)!important;color:var(--side)!important;font-weight:600}
-.abil[aria-pressed=true]{background:var(--side)!important;color:#060a0d!important}
+.abil[aria-pressed=true],.abil.ready{background:var(--side)!important;color:#060a0d!important}
+.abil.ready{box-shadow:0 0 0 0 var(--side);animation:abilPulse 1.8s ease-out 4}
+@keyframes abilPulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--side) 70%,transparent)}100%{box-shadow:0 0 0 10px transparent}}
+@media (prefers-reduced-motion:reduce){.abil.ready{animation:none}}
+.abilwhy{font-size:12px;color:var(--mute);max-width:220px;line-height:1.25}
+.abiltip{position:fixed;z-index:40;max-width:290px;background:var(--panel);border:1.5px solid var(--side);border-radius:8px;padding:9px 12px;font-size:13px;line-height:1.4;color:var(--ink);box-shadow:0 6px 24px #000a;cursor:pointer}
+.abiltip::before{content:'';position:absolute;top:-7px;left:22px;width:12px;height:12px;background:var(--panel);border-left:1.5px solid var(--side);border-top:1.5px solid var(--side);transform:rotate(45deg)}
+.abiltip b{color:var(--side)}
 .abil:disabled{opacity:.5;border-color:var(--line)!important;color:var(--mute)!important;cursor:default}
 .pickbar{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:12;background:rgba(6,10,13,.95);border:1.5px solid var(--gc,#ffd166);border-radius:8px;padding:6px 12px;font-size:13px;color:#fff;display:none;max-width:90%}
 .hqst{display:flex;gap:6px;flex-wrap:wrap}
@@ -225,7 +232,7 @@ table.st td.nm{white-space:normal;min-width:190px}
     <span class="badge" id="wave" style="background:var(--w)">Wave 1</span>
     <span class="timer" id="timer" title="Global timer: time until defender reinforcements arrive. It keeps running across waves.">15:00</span>
     <span class="hqst" id="hqst"></span>
-    <button class="btn sm abil" id="abil" aria-pressed="false"></button>
+    <button class="btn sm abil" id="abil" aria-pressed="false"></button><span class="abilwhy" id="abilWhy"></span>
     <span class="cap">Command room <span class="bar"><i id="capBar"></i></span><span id="capTxt">0 %</span></span>
     <div class="grp" role="group" aria-label="Speed"><button class="btn sm" data-sp="0" title="Pause (Space): a development crutch">❚❚</button><button class="btn sm" data-sp="0.5">½×</button><button class="btn sm" data-sp="1" aria-pressed="true">1×</button><button class="btn sm" data-sp="2">2×</button><button class="btn sm" data-sp="4">4×</button></div>
     <div class="grp" id="rbar" hidden><span class="badge" style="background:var(--w)">Replay</span><input type="range" id="rSeek" min="0" max="1" value="0" step="1" aria-label="Replay position" style="width:220px"><span class="mute" id="rTime" style="font-size:13px;font-variant-numeric:tabular-nums"></span><label class="mute" style="font-size:13px"><input type="checkbox" id="rAll" checked> Show everything</label><button class="btn sm" id="rExit">Exit replay</button></div>

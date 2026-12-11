@@ -80,7 +80,8 @@ describe('HQ battle (Prototype 1)', () => {
       expect(defB.length).toBe(defA.length); // the dead stay dead
       expect(b.wave).toBe(2);
       expect(b.timeLeft).toBeCloseTo(a.timeLeft - BETWEEN, 5);
-      for (let i = 0; i < a.map.doors.length; i++) if (a.map.doors[i]!.state === 'destroyed') expect(b.map.doors[i]!.state).toBe('destroyed');
+      // every door is closed and locked again; only breach-charge holes stay open (2026-12-11)
+      for (let i = 0; i < a.map.doors.length; i++) expect(b.map.doors[i]!.state).toBe(a.map.doors[i]!.hole ? 'destroyed' : 'locked');
       // replaying the second wave from its order log gives the same battle
       b.ai.att = attackerAI();
       b.ai.def = defenderAI();
@@ -111,6 +112,13 @@ describe('HQ battle (Prototype 1)', () => {
     while (b.t < 35) b.step();
     expect(M.doors.length).toBe(nDoors + 1);
     expect(M.doors[nDoors]!.hole).toBe(true);
+    // inner walls only (2026-12-11): the hole joins two rooms, it is not a new entrance
+    expect(M.doors[nDoors]!.b).toBeGreaterThanOrEqual(0);
+    expect(M.doors[nDoors]!.gate).toBeFalsy();
+    const outer: number[] = [];
+    for (let c = 0; c < M.W * M.H; c++) for (let d = 0; d < 4; d++) if (M.room[c]! >= 0 && M.step(c, d) >= 0 && M.room[M.step(c, d)]! < 0 && M.edge[c * 4 + d] === 1) outer.push(c * 4 + d);
+    const fresh = new Battle(setup(3));
+    expect(outer.some((k) => fresh.canCharge(Math.floor(k / 4), k % 4))).toBe(false);
     expect(M.doors[di]!.state).toBe('locked'); // back to locked after 30 s
     const r = new Battle(setup(3));
     r.replay = b.orderLog;

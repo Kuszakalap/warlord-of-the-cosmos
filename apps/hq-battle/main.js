@@ -9,11 +9,12 @@ import { BattleMap, MARGIN } from '@/sim/map';
 import { Battle, TICK, ORDER_NAME, ACTIONS, other, SIM_VERSION, isEngineer, SPECIAL_FNS } from '@/sim/battle';
 import { newInvasion, endWave, nextWave, BETWEEN } from '@/sim/waves';
 import { MAX_UNITS } from '@/sim/roster';
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 import { attackerAI, defenderAI } from '@/sim/ai';
 import { newRoster, rerollType, setCount, total, autoGroups, groupsMatch, aiFill, GROUP_COLOURS } from '@/sim/roster';
 import { PRESET_NAMES, PRESETS, autoPlan, planSummary } from '@/sim/plans';
 import { BattleView, SIDE_COL, SPECIAL_COL } from '@/render/battleView';
+import { openStats } from './statsView.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -327,8 +328,9 @@ function frame(now) {
     acc += dt * speed;
     let n = 0;
     while (acc >= TICK && n++ < 20 && !(replay && B.tickN >= replay.endTick)) { view.snapshot(); B.step(); acc -= TICK; }
-    if (B.outcome && !replay) showEnd();
   }
+  // also when the battle ended outside this loop (a console or test stepping it)
+  if (B.outcome && !replay && !ended) showEnd();
   if (followG) { const g = B.groups[view.selected]; if (g && B.members(g).length) { const c = B.groupCentre(g); const W = view.app.renderer.width / view.app.renderer.resolution, Hh = view.app.renderer.height / view.app.renderer.resolution; view.view.x += (W / 2 - c.x * 24 * view.view.s - view.view.x) * 0.08; view.view.y += (Hh / 2 - c.y * 24 * view.view.s - view.view.y) * 0.08; view.apply(); } }
   view.render(Math.min(1, acc / TICK), now / 1000);
   uiT -= dt;
@@ -493,7 +495,7 @@ function showEnd() {
   const left = inv.pool.reduce((a, b) => a + b, 0);
   const hist = inv.history.map((h) => `<div>Wave ${h.wave}: ${h.outcome === 'repelled' ? 'repelled' : h.outcome === 'captured' ? 'captured the command room' : 'timer ran out'} in ${fmt(h.seconds)} · attackers lost ${h.attLost} of ${h.attSent}${h.attRetreated ? `, ${h.attRetreated} retreated` : ''} · defenders lost ${h.defLost}</div>`).join('');
   const next = over ? '' : `<p class="mute" style="font-size:13.5px">Next wave: the attackers send up to ${inv.plan.flat().reduce((a, b) => a + b, 0)} more (${left} left in reserve, retreated soldiers included). ${BETWEEN} s of the global timer pass; ${fmt(Math.max(0, B.timeLeft - BETWEEN))} will be left.</p>`;
-  $('endBox').innerHTML = `<h2 style="color:${win ? 'var(--side)' : 'var(--w)'}">${over ? (win ? 'Victory' : 'Defeat') + ': ' : ''}${esc(title)}</h2><p class="mute">${esc(sub)}</p><p>This wave: ${fmt(r.elapsed)} · attackers lost ${lost('att')}, retreated ${r.retreated.length} · defenders lost ${lost('def')}</p><div class="waves">${hist}</div>${next}<div class="row">${over ? '' : '<button class="btn go" id="nextW">Next wave</button>'}<button class="btn ${over ? 'go' : ''}" id="replay">Watch replay</button><button class="btn" id="again">Restart invasion</button><button class="btn" id="back">Back to setup</button><button class="btn" id="look">Look at the map</button></div>`;
+  $('endBox').innerHTML = `<h2 style="color:${win ? 'var(--side)' : 'var(--w)'}">${over ? (win ? 'Victory' : 'Defeat') + ': ' : ''}${esc(title)}</h2><p class="mute">${esc(sub)}</p><p>This wave: ${fmt(r.elapsed)} · attackers lost ${lost('att')}, retreated ${r.retreated.length} · defenders lost ${lost('def')}</p><div class="waves">${hist}</div>${next}<div class="row">${over ? '' : '<button class="btn go" id="nextW">Next wave</button>'}<button class="btn" id="statsB">Battle stats</button><button class="btn ${over ? 'go' : ''}" id="replay">Watch replay</button><button class="btn" id="again">Restart invasion</button><button class="btn" id="back">Back to setup</button><button class="btn" id="look">Look at the map</button></div>`;
   $('end').style.display = 'flex';
   if (!over) $('nextW').onclick = () => {
     // colours picked during the battle carry over
@@ -502,6 +504,7 @@ function showEnd() {
     startBattle(nextWave(inv, curSetup, B));
   };
   $('again').onclick = () => rematch();
+  $('statsB').onclick = () => openStats({ history: inv.history, side: S.side, onClose: () => $('statsB')?.focus() });
   $('replay').onclick = () => startReplay();
   $('back').onclick = () => $('quit').click();
   $('look').onclick = () => ($('end').style.display = 'none');

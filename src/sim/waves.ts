@@ -10,6 +10,7 @@
  * - BETWEEN seconds of the global timer pass between waves.
  */
 import type { Battle, BattleSetup } from './battle';
+import type { WaveStats } from './stats';
 import type { GroupSpec } from './roster';
 
 export const POOL_WAVES = 3;
@@ -23,6 +24,8 @@ export interface WaveRecord {
   attRetreated: number;
   defLost: number;
   seconds: number;
+  /** Post-battle statistics of the wave (2026-12-11). */
+  stats: WaveStats;
 }
 export interface Invasion {
   wave: number;
@@ -55,6 +58,7 @@ export function endWave(inv: Invasion, b: Battle): void {
     attRetreated: retreated.length,
     defLost: b.units.filter((u) => u.side === 'def' && u.kind === 'soldier' && !u.alive).length,
     seconds: b.t,
+    stats: b.stats.snapshot(inv.wave, b.units),
   });
   const defLeft = b.units.some((u) => u.side === 'def' && u.kind === 'soldier' && u.alive);
   if (b.outcome === 'captured') inv.winner = 'att';

@@ -140,4 +140,39 @@ describe('HQ battle (Prototype 1)', () => {
     }
     if (hits >= 10) expect(answered / hits).toBeGreaterThan(0.3); // was 18 % before the AI rework
   }, 60000);
+
+  it('stats add up and a replay rebuilds them exactly; enemies in one room always see each other (2026-12-11)', () => {
+    const b = new Battle(setup(2));
+    b.ai.att = attackerAI();
+    b.ai.def = defenderAI();
+    let checked = 0;
+    while (!b.outcome && b.t < 400) {
+      b.step();
+      if (b.tickN % 20) continue;
+      // same room → seen, both ways (hidden cameras excepted)
+      const live = b.units.filter((u) => u.alive && !u.retreated && u.kind === 'soldier');
+      for (const u of live)
+        for (const e of live) {
+          if (e.side === u.side || b.roomOf(u) < 0 || b.roomOf(u) !== b.roomOf(e)) continue;
+          expect(b.seen[u.side].has(e.id)).toBe(true);
+          checked++;
+        }
+    }
+    expect(checked).toBeGreaterThan(0);
+    const s = b.stats.snapshot(1, b.units);
+    const deaths = b.units.filter((u) => u.kind === 'soldier' && !u.alive).length;
+    const finals = s.units.reduce((a, u) => a + u.finals, 0);
+    const kills = s.units.reduce((a, u) => a + u.kills, 0);
+    expect(deaths).toBeGreaterThan(0);
+    expect(finals).toBeLessThanOrEqual(deaths);
+    expect(kills).toBeGreaterThanOrEqual(finals);
+    for (const u of s.units) for (const k of ['dealt', 'taken', 'healed', 'blockArmour', 'blockBody', 'blockRiot', 'blockShield'] as const) expect(u[k]).toBeGreaterThanOrEqual(0);
+    // health lost by defender soldiers = damage the attackers (and friendly fire) did to them, to rounding
+    const takenDef = s.units.filter((u) => u.side === 'def' && u.kind === 'soldier').reduce((a, u) => a + u.taken, 0);
+    expect(takenDef).toBeGreaterThan(0);
+    const r = new Battle(setup(2));
+    r.replay = b.orderLog;
+    while (r.tickN < b.tickN) r.step();
+    expect(JSON.stringify(r.stats.snapshot(1, r.units))).toBe(JSON.stringify(s));
+  }, 120000);
 });

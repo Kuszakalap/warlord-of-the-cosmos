@@ -27,10 +27,11 @@ import {
 import { BattleMap, doorOpen, type Room } from './map';
 import { AUTO, BANDS, PRESETS, autoFallback, autoPlan, bandOf, roleOf, type Plan, type Settings, type Trigger } from './plans';
 import { type GroupSpec, type Roster, type Side } from './roster';
+import { BattleStats } from './stats';
 import type { HQState } from '@/data/hq';
 
 /** Prototype version of the simulation; the app shows it so mismatched files are easy to spot. */
-export const SIM_VERSION = '2.0';
+export const SIM_VERSION = '2.1';
 export const TICK = 0.1;
 export const REACTION = 1.0; // D81
 export const HOLD_TIME = 60; // D14
@@ -203,6 +204,8 @@ export interface Unit {
   slow: number;
   burnT: number;
   burnDps: number;
+  /** Who set the unit on fire (stats only). */
+  burnSrc: number;
   ionAcc: number;
   revealT: number;
   lastHitT: number;
@@ -376,6 +379,13 @@ export class Battle {
   tickN = 0;
   /** Recent damage dealt, for floating numbers (v1.5): amount after armour and shields. */
   hits: { x: number; y: number; a: number; type: DmgType; t: number; side: Side; target: number; group: number; mult: number; sx: number; sy: number; form: string }[] = [];
+  /** Post-battle statistics (2026-12-11): recorded only, never read by the simulation. */
+  stats = new BattleStats((_side, gi) => {
+    const g = this.groups[gi];
+    return g ? { name: g.name, color: g.color } : null;
+  });
+  /** Set while the breach charge deals its damage, so the stats can credit it. */
+  private viaCharge = false;
   /** AI hooks called every tick for AI-controlled sides. */
   ai: Partial<Record<Side, (b: Battle) => void>> = {};
   private visT = 0;
@@ -550,6 +560,7 @@ export class Battle {
       slow: 0,
       burnT: 0,
       burnDps: 0,
+      burnSrc: -1,
       ionAcc: 0,
       revealT: 0,
       lastHitT: -99,
@@ -1012,7 +1023,9 @@ export class Battle {
       const D = M.doors[di]!;
       const mx = (D.p0[0] + D.p1[0]) / 2;
       const my = (D.p0[1] + D.p1[1]) / 2;
+      this.viaCharge = true;
       for (const u of this.units) if (u.alive && !u.retreated && Math.hypot(u.x - mx, u.y - my) <= 2.2) this.damage(u, 45, 'explosive', null);
+      this.viaCharge = false;
       this.breakCover(mx, my, 1.5, false);
       this.shots.push({ x0: mx, y0: my, x1: mx, y1: my, t: this.t, type: 'explosive', hit: true, splash: 2, side: 'att', form: 'charge' });
       const where = D.b < 0 ? `the outer wall of ${M.rooms[D.a]!.name}` : `the wall between ${M.rooms[D.a]!.name} and ${M.rooms[D.b]!.name}`;
@@ -1085,6 +1098,22 @@ export class Battle {
         this.seen[u.side].add(e.id);
       }
     }
+    // sharing a room means seeing each other (2026-12-11): cover, pillars and darkness no longer hide an enemy
+    // from soldiers in the same room; only hidden cameras stay hidden. They go on the map and into the room's
+    // shared knowledge, not into u.vis, which still means a clear line (targets need one to be shot)
+    const inRoom = new Map<number, Unit[]>();
+    for (const u of live) {
+      if (u.hidden) continue;
+      const r = this.roomOf(u);
+      if (r < 0) continue;
+      let l = inRoom.get(r);
+      if (!l) inRoom.set(r, (l = []));
+      l.push(u);
+    }
+    for (const l of inRoom.values())
+      for (const side of ['att', 'def'] as Side[])
+        if (l.some((u) => u.side === side && u.kind === 'soldier'))
+          for (const e of l) if (e.side !== side) this.seen[side].add(e.id);
     // built-in cameras (security network; needs power): they feed whoever the HQ answers to (defenders, or
     // attackers after Reprogram)
     const owner = M.keySide;
@@ -1130,6 +1159,13 @@ export class Battle {
       if (!set) this.roomVis[u.side].set(r, (set = new Set()));
       for (const id of u.vis) set.add(id);
     }
+    for (const [r, l] of inRoom)
+      for (const side of ['att', 'def'] as Side[]) {
+        if (!l.some((u) => u.side === side && u.kind === 'soldier')) continue;
+        let set = this.roomVis[side].get(r);
+        if (!set) this.roomVis[side].set(r, (set = new Set()));
+        for (const e of l) if (e.side !== side) set.add(e.id);
+      }
     // discovery: entering a room reveals it (D49); its neighbours' shapes become known
     for (const u of live) {
       if (u.side !== 'att' || u.kind !== 'soldier') continue;
@@ -1423,7 +1459,11 @@ export class Battle {
         this.patchUses.set(r, (this.patchUses.get(r) ?? 3) - 1);
         if (g)
           for (const m of this.members(g))
-            if (this.roomOf(m) === r) m.hp = Math.min(m.maxHp, m.hp + 40);
+            if (this.roomOf(m) === r) {
+              const before = m.hp;
+              m.hp = Math.min(m.maxHp, m.hp + 40);
+              this.stats.heal(u, m, m.hp - before);
+            }
         this.event(`${who}: patched up in ${room.name}`, u.side);
         break;
       case 'seal':
@@ -2306,7 +2346,9 @@ export class Battle {
         u.channel = null;
         return;
       }
+      const before = a.hp;
       a.hp = Math.min(a.maxHp, a.hp + 15 * this.pace * dt * (BODIES[u.lo.body].toolSpeed ?? 1));
+      this.stats.heal(u, a, a.hp - before);
       u.face = Math.atan2(a.y - u.y, a.x - u.x);
       return;
     }
@@ -2395,20 +2437,33 @@ export class Battle {
     else if (cov === 2) p *= COVER.hard;
     else if (cov === 1 && type !== 'kinetic') p *= COVER.soft;
     // riot shield: blocks 80 % of frontal shots
+    let pUnshielded = -1;
     if (tg.kind === 'soldier' && tg.lo.L.kind === 'tool' && tg.lo.L.k === 'shield') {
       const a = Math.atan2(u.y - tg.y, u.x - tg.x);
       let da = Math.abs(a - tg.face);
       if (da > Math.PI) da = 2 * Math.PI - da;
-      if (da < Math.PI / 2) p *= 0.2;
+      if (da < Math.PI / 2) {
+        pUnshielded = p;
+        p *= 0.2;
+      }
     }
-    if (this.power && u.kind === 'soldier' && u.side === 'att' && this.roomOf(u) >= 0 && this.map.rooms[this.roomOf(u)]!.fn === 'killcorr') p *= 0.85;
+    if (this.power && u.kind === 'soldier' && u.side === 'att' && this.roomOf(u) >= 0 && this.map.rooms[this.roomOf(u)]!.fn === 'killcorr') {
+      p *= 0.85;
+      pUnshielded *= 0.85;
+    }
     const pellets = F.pellets ?? 1;
     const raw = DMG_INFO[type].raw;
     const targets = F.cone ? this.units.filter((e) => e.alive && e.side !== u.side && dist(u, e) <= F.max && Math.abs(angDiff(Math.atan2(e.y - u.y, e.x - u.x), u.face)) < 0.45) : [tg];
     let anyHit = false;
     for (const e of targets) {
       let hits = 0;
-      for (let k = 0; k < pellets; k++) if (this.rng() < p) hits++;
+      let turned = 0;
+      for (let k = 0; k < pellets; k++) {
+        const r = this.rng();
+        if (r < p) hits++;
+        else if (e === tg && r < pUnshielded) turned++;
+      }
+      if (turned) this.stats.riot(e, F.dmg * turned * raw * this.pace * thru(e.lo.armour, type) * (BODIES[e.lo.body].dr ?? 1));
       if (!hits) continue;
       anyHit = true;
       const dmg = F.dmg * hits * raw;
@@ -2462,21 +2517,34 @@ export class Battle {
     if (!e.alive) return;
     let a = amount * this.pace * (e.kind === 'soldier' ? thru(e.lo.armour, type) : 1);
     if (!dot) e.lastHitT = this.t;
+    let soak = 0;
     if (e.shield > 0 && !dot) {
       const toShield = Math.min(e.shield, a * (type === 'ion' ? 2 : 1));
       e.shield -= toShield;
-      a -= toShield / (type === 'ion' ? 2 : 1);
+      soak = toShield / (type === 'ion' ? 2 : 1);
+      a -= soak;
     }
     // heavy suits take less of the final damage (2026-12-06)
     const dr = e.kind === 'soldier' ? (BODIES[e.lo.body].dr ?? 1) : 1;
     a *= dr;
+    const hpBefore = e.hp;
     e.hp -= a;
+    // statistics (2026-12-11): recorded only
+    const by = dot ? (this.units[e.burnSrc] ?? null) : src;
+    if (by || this.viaCharge || e.kind === 'soldier') {
+      const ss = by?.kind === 'soldier' ? by : null;
+      const ant = !!ss && e.kind === 'soldier' && !dot && this.prepared(ss) && this.fromFront(ss, e);
+      const amb = !!by && e.kind === 'soldier' && !dot && by.side !== e.side && this.prepared(e) && !this.fromFront(e, by);
+      const shieldBy = soak > 0 ? (this.units.find((c) => c.alive && c.kind === 'soldier' && c.side === e.side && c.lo.rear === 'shieldgen' && dist(c, e) <= 3) ?? null) : null;
+      this.stats.hit(this.t, e, by, this.viaCharge && !src, { raw: amount * this.pace, mult: e.kind === 'soldier' ? thru(e.lo.armour, type) : 1, soak, shieldBy, dr, lost: Math.max(0, Math.min(hpBefore, a)), dot, ant, amb });
+    }
     if (src && !dot) {
       const m = e.kind === 'soldier' ? thru(e.lo.armour, type) : 1;
       this.hits.push({ x: e.x, y: e.y, a: amount * this.pace * m * dr, type, t: this.t, side: src.side, target: e.id, group: src.group, mult: m, sx: src.x, sy: src.y, form: src.kind === 'turret' ? 'turret' : (src.weapons[src.wi]?.k ?? 'rifle') });
     }
     if (!dot && type === 'plasma') {
       e.burnT = 3;
+      if (src) e.burnSrc = src.id;
       e.burnDps = Math.max(e.burnDps * (e.burnT > 0 ? 1 : 0), amount * ((DMG_INFO.plasma.burn ?? 0) / DMG_INFO.plasma.raw));
     }
     if (!dot && type === 'ion') {
@@ -2493,6 +2561,7 @@ export class Battle {
       e.hp = 0;
       e.alive = false;
       e.channel = null;
+      this.stats.death(this.t, e, by, e.hitBy, (id) => this.units[id]);
       const g = this.groups[e.group];
       if (e.kind === 'turret') this.event('A turret was destroyed', 'both');
       else if (e.kind === 'camera') this.event('A camera was destroyed', 'both');
@@ -2512,15 +2581,23 @@ export class Battle {
     }
     for (const c of live) {
       if (c.lo.rear === 'shieldgen') for (const a of live) if (a.side === c.side && dist(a, c) <= 3) a.shieldMax = 40;
-      if (c.lo.rear === 'medpack') for (const a of live) if (a.side === c.side && a.group === c.group && dist(a, c) <= 4) a.hp = Math.min(a.maxHp, a.hp + 2 * dt);
+      if (c.lo.rear === 'medpack')
+        for (const a of live)
+          if (a.side === c.side && a.group === c.group && dist(a, c) <= 4) {
+            const before = a.hp;
+            a.hp = Math.min(a.maxHp, a.hp + 2 * dt);
+            this.stats.heal(c, a, a.hp - before);
+          }
     }
     // defenders heal in a med bay with no attacker inside, and slowly anywhere once out of combat (2026-12-06)
     for (const u of live) {
       if (u.side !== 'def' || u.hp >= u.maxHp) continue;
       const r = this.roomOf(u);
       const room = r >= 0 ? this.map.rooms[r]! : null;
+      const before = u.hp;
       if (room?.fn === 'medbay' && !live.some((a) => a.side === 'att' && this.roomOf(a) === r)) u.hp = Math.min(u.maxHp, u.hp + MEDBAY_HEAL * dt);
       else if (u.noContactT > REST_AFTER && this.t - u.lastHitT > REST_AFTER) u.hp = Math.min(u.maxHp, u.hp + REST_HEAL * dt);
+      this.stats.heal(null, u, u.hp - before);
     }
     for (const u of live) {
       if (u.shieldMax === 0) u.shield = 0;
